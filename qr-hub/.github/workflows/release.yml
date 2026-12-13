@@ -1,0 +1,101 @@
+name: Release Windows x64 & ARM64
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+# Least privilege: build jobs run third-party build scripts, so only `publish` can write.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_label: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset_name: QR-Hub-windows-x64.exe
+          - arch_label: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            asset_name: QR-Hub-windows-arm64.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Run unit test gate
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Stage release executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\QR-Hub.exe" "dist\${{ matrix.asset_name }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch_label }}
+          path: dist/*.exe
+          if-no-files-found: error
+
+  publish:
+    name: Generate Checksums & Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built Windows executables
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums.txt
+        working-directory: release-artifacts
+        run: |
+          sha256sum QR-Hub-windows-x64.exe QR-Hub-windows-arm64.exe > checksums.txt
+          cat checksums.txt
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: release-artifacts/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          # Tags with a suffix (v2.1.0-test.1) are pre-releases: only PCs on the Test
+          # update channel see them. Plain tags (v2.1.0) go to every PC.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            release-artifacts/QR-Hub-windows-x64.exe
+            release-artifacts/QR-Hub-windows-arm64.exe
+            release-artifacts/checksums.txt

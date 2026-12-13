@@ -1,0 +1,11 @@
+# Build artifacts
+dist/
+qr-hub/target/
+*.pdb
+*.log
+
+# Local IDE / OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
