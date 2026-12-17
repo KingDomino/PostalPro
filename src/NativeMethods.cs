@@ -29,6 +29,9 @@ namespace PostalPro
         public const uint EM_SETSEL = 0x00B1;
         public const uint WM_SETFOCUS = 0x0007;
         public const uint WM_CLOSE = 0x0010;
+        public const uint WM_COMMAND = 0x0111;
+
+        public const uint MF_BYPOSITION = 0x00000400;
 
         public const int BST_UNCHECKED = 0;
         public const int BST_CHECKED = 1;
@@ -245,6 +248,22 @@ namespace PostalPro
 
         [DllImport("user32.dll")]
         public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetMenu(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern int GetMenuItemCount(IntPtr hMenu);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetSubMenu(IntPtr hMenu, int nPos);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetMenuItemID(IntPtr hMenu, int nPos);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern int GetMenuString(
+            IntPtr hMenu, uint uIDItem, StringBuilder lpString, int nMaxCount, uint uFlag);
 
         public static IntPtr MakeLParam(int low, int high)
         {

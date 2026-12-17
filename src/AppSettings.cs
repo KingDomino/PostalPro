@@ -11,6 +11,9 @@ namespace PostalPro
         public bool HudVisible { get; set; }
         public int HudOffsetX { get; set; }
         public int HudOffsetY { get; set; }
+        public bool QuickDropOffButtonVisible { get; set; }
+        public int QuickDropOffOffsetX { get; set; }
+        public int QuickDropOffOffsetY { get; set; }
 
         /// <summary>
         /// Optional explicit button caption override for the email receipt dialog
@@ -37,6 +40,9 @@ namespace PostalPro
             HudVisible = true;
             HudOffsetX = 0;
             HudOffsetY = 0;
+            QuickDropOffButtonVisible = true;
+            QuickDropOffOffsetX = 0;
+            QuickDropOffOffsetY = 0;
             EmailDialogButtonOverride = "";
             EmailDialogClassOverride = "";
             CarrierColumnStartRatio = 0.565;
@@ -69,6 +75,12 @@ namespace PostalPro
                             int ox; if (int.TryParse(val, out ox)) s.HudOffsetX = ox; break;
                         case "HudOffsetY":
                             int oy; if (int.TryParse(val, out oy)) s.HudOffsetY = oy; break;
+                        case "QuickDropOffButtonVisible":
+                            bool b4; if (bool.TryParse(val, out b4)) s.QuickDropOffButtonVisible = b4; break;
+                        case "QuickDropOffOffsetX":
+                            int qx; if (int.TryParse(val, out qx)) s.QuickDropOffOffsetX = qx; break;
+                        case "QuickDropOffOffsetY":
+                            int qy; if (int.TryParse(val, out qy)) s.QuickDropOffOffsetY = qy; break;
                         case "EmailDialogButtonOverride":
                             s.EmailDialogButtonOverride = val; break;
                         case "EmailDialogClassOverride":
@@ -100,6 +112,9 @@ namespace PostalPro
                     "HudVisible=" + HudVisible,
                     "HudOffsetX=" + HudOffsetX,
                     "HudOffsetY=" + HudOffsetY,
+                    "QuickDropOffButtonVisible=" + QuickDropOffButtonVisible,
+                    "QuickDropOffOffsetX=" + QuickDropOffOffsetX,
+                    "QuickDropOffOffsetY=" + QuickDropOffOffsetY,
                     "EmailDialogButtonOverride=" + (EmailDialogButtonOverride ?? ""),
                     "EmailDialogClassOverride=" + (EmailDialogClassOverride ?? ""),
                     "CarrierColumnStartRatio=" + CarrierColumnStartRatio.ToString("0.000"),

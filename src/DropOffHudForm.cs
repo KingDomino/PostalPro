@@ -11,6 +11,7 @@ namespace PostalPro
     {
         private readonly AppSettings _settings;
         private readonly PostalMateBridge _bridge;
+        private readonly QuickDropOffForm _quickDropOff;
         private readonly InputHooks _hooks;
         private readonly Timer _pollTimer;
         private readonly NotifyIcon _trayIcon;
@@ -28,6 +29,7 @@ namespace PostalPro
 
         private ToolStripMenuItem _miStatus;
         private ToolStripMenuItem _miShowHud;
+        private ToolStripMenuItem _miShowQuickDropOff;
         private ToolStripMenuItem _miSkipEmail;
         private ToolStripMenuItem _miDropdownFix;
 
@@ -73,6 +75,7 @@ namespace PostalPro
             Padding = new Padding(12, 5, 8, 5);
 
             BuildControls();
+            _quickDropOff = new QuickDropOffForm(_settings, () => _bridge.OpenDropOff());
             _trayIcon = BuildTrayIcon();
 
             // Ensure window handle exists immediately so BeginInvoke works even while hidden in tray
@@ -82,6 +85,7 @@ namespace PostalPro
                 _bridge,
                 _settings,
                 () => IsHandleCreated ? Handle : IntPtr.Zero,
+                () => (_quickDropOff != null && _quickDropOff.IsHandleCreated) ? _quickDropOff.Handle : IntPtr.Zero,
                 DispatchUi);
             _hooks.Install();
 
@@ -267,6 +271,14 @@ namespace PostalPro
             }) { Checked = _settings.HudVisible };
             menu.Items.Add(_miShowHud);
 
+            _miShowQuickDropOff = new ToolStripMenuItem("Show Mid-Shipment Drop-Off Button", null, (s, e) =>
+            {
+                _settings.QuickDropOffButtonVisible = !_settings.QuickDropOffButtonVisible;
+                _settings.Save();
+                SyncToggleStyles();
+            }) { Checked = _settings.QuickDropOffButtonVisible };
+            menu.Items.Add(_miShowQuickDropOff);
+
             _miSkipEmail = new ToolStripMenuItem("Auto-Skip Email Receipt Popup", null, (s, e) =>
             {
                 _settings.AutoSkipEmailReceipt = !_settings.AutoSkipEmailReceipt;
@@ -287,6 +299,8 @@ namespace PostalPro
             {
                 _settings.HudOffsetX = 0;
                 _settings.HudOffsetY = 0;
+                _settings.QuickDropOffOffsetX = 0;
+                _settings.QuickDropOffOffsetY = 0;
                 _settings.Save();
             });
 
@@ -346,6 +360,7 @@ namespace PostalPro
         private void SyncToggleStyles()
         {
             if (_miShowHud != null) _miShowHud.Checked = _settings.HudVisible;
+            if (_miShowQuickDropOff != null) _miShowQuickDropOff.Checked = _settings.QuickDropOffButtonVisible;
             if (_miSkipEmail != null) _miSkipEmail.Checked = _settings.AutoSkipEmailReceipt;
             if (_miDropdownFix != null) _miDropdownFix.Checked = _settings.FixDropdownOneClick;
 
@@ -398,15 +413,34 @@ namespace PostalPro
                 _miStatus.Text = "PostalPro — Waiting for PostalMate (PM_Win)...";
             else if (c.IsDropOffOpen)
                 _miStatus.Text = "PostalPro — Active on Drop-Off Screen";
+            else if (c.CanOpenDropOffMidShipment)
+                _miStatus.Text = "PostalPro — Mid-Shipment (Ctrl+Shift+D opens Drop-Off)";
             else
                 _miStatus.Text = "PostalPro — Connected (Ctrl+Shift+D opens Drop-Off)";
+
+            IntPtr hudHandle = IsHandleCreated ? Handle : IntPtr.Zero;
+            IntPtr quickHandle = (_quickDropOff != null && _quickDropOff.IsHandleCreated) ? _quickDropOff.Handle : IntPtr.Zero;
+            bool pmForeground = _bridge.IsPostalMateForeground(hudHandle, quickHandle);
+
+            // Show floating "Drop-Off" launcher button in the gray margin on active shipping screens
+            bool shouldShowQuickDropOff =
+                _settings.QuickDropOffButtonVisible &&
+                c.CanOpenDropOffMidShipment &&
+                !NativeMethods.IsIconic(c.ActiveShipWindow) &&
+                !_bridge.HasOpenModalOverShippingScreen() &&
+                pmForeground;
+
+            if (_quickDropOff != null)
+            {
+                _quickDropOff.SyncForShippingScreen(c, shouldShowQuickDropOff);
+            }
 
             bool shouldShow =
                 _settings.HudVisible &&
                 c.IsDropOffOpen &&
                 !NativeMethods.IsIconic(c.DropOffWindow) &&
                 !_bridge.HasOpenModalOverDropOff() &&
-                _bridge.IsDropOffActiveOrOwnedForeground(IsHandleCreated ? Handle : IntPtr.Zero);
+                pmForeground;
 
             if (!shouldShow)
             {
@@ -529,6 +563,11 @@ namespace PostalPro
             _pollTimer.Stop();
             _pollTimer.Dispose();
             _hooks.Dispose();
+            if (_quickDropOff != null)
+            {
+                _quickDropOff.Close();
+                _quickDropOff.Dispose();
+            }
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
             DiagnosticLogger.Info("PostalPro exiting cleanly.");

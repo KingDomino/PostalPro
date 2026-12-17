@@ -12,6 +12,7 @@ namespace PostalPro
         private readonly PostalMateBridge _bridge;
         private readonly AppSettings _settings;
         private readonly Func<IntPtr> _getHudHandle;
+        private readonly Func<IntPtr> _getQuickDropOffHandle;
         private readonly Action<Action> _dispatchUi;
 
         // Keep strong references to delegates so GC never collects them
@@ -28,11 +29,13 @@ namespace PostalPro
             PostalMateBridge bridge,
             AppSettings settings,
             Func<IntPtr> getHudHandle,
+            Func<IntPtr> getQuickDropOffHandle,
             Action<Action> dispatchUi)
         {
             _bridge = bridge;
             _settings = settings;
             _getHudHandle = getHudHandle;
+            _getQuickDropOffHandle = getQuickDropOffHandle;
             _dispatchUi = dispatchUi;
 
             _kbProc = KeyboardHookCallback;
@@ -103,7 +106,8 @@ namespace PostalPro
                 }
 
                 IntPtr hudHwnd = _getHudHandle();
-                bool pmActive = _bridge.IsPostalMateForeground(hudHwnd);
+                IntPtr quickHwnd = _getQuickDropOffHandle != null ? _getQuickDropOffHandle() : IntPtr.Zero;
+                bool pmActive = _bridge.IsPostalMateForeground(hudHwnd, quickHwnd);
                 if (pmActive)
                 {
                     bool ctrl = NativeMethods.IsKeyDown(NativeMethods.VK_CONTROL);
@@ -180,10 +184,10 @@ namespace PostalPro
                     }
                     else
                     {
-                        // On PostalMate main screen: Ctrl+Shift+D jumps straight into Drop-Off
+                        // On PostalMate home screen OR mid-shipment: Ctrl+Shift+D opens Drop-Off directly
                         if (ctrl && shift && !alt && vk == NativeMethods.VK_D)
                         {
-                            _dispatchUi(() => _bridge.OpenDropOffFromMainScreen());
+                            _dispatchUi(() => _bridge.OpenDropOff());
                             return (IntPtr)1;
                         }
                     }

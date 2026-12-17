@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Automation;
@@ -15,6 +16,10 @@ namespace PostalPro
         public uint ProcessId;
         public IntPtr DropOffWindow;
         public IntPtr MainShipWindow;
+        public bool IsMainShipVisible;
+        public uint MainDropOffMenuId;
+        public IntPtr ActiveShipWindow;
+        public IntPtr ActiveShipContentPanel;
         public IntPtr TrackingEdit;
         public IntPtr OkButton;
         public IntPtr QrButton;
@@ -34,6 +39,31 @@ namespace PostalPro
                 return DropOffWindow != IntPtr.Zero &&
                        NativeMethods.IsWindow(DropOffWindow) &&
                        NativeMethods.IsWindowVisible(DropOffWindow);
+            }
+        }
+
+        public bool IsShippingScreenOpen
+        {
+            get
+            {
+                return ActiveShipWindow != IntPtr.Zero &&
+                       NativeMethods.IsWindow(ActiveShipWindow) &&
+                       NativeMethods.IsWindowVisible(ActiveShipWindow);
+            }
+        }
+
+        public bool CanOpenDropOffMidShipment
+        {
+            get
+            {
+                return !IsDropOffOpen &&
+                       !IsMainShipVisible &&
+                       IsShippingScreenOpen &&
+                       NativeMethods.IsWindowEnabled(ActiveShipWindow) &&
+                       MainShipWindow != IntPtr.Zero &&
+                       NativeMethods.IsWindow(MainShipWindow) &&
+                       NativeMethods.IsWindowEnabled(MainShipWindow) &&
+                       MainDropOffMenuId != 0;
             }
         }
 
@@ -119,9 +149,18 @@ namespace PostalPro
                 {
                     c.DropOffWindow = hWnd;
                 }
-                else if (cls == "TFormMainShip" && NativeMethods.IsWindowVisible(hWnd))
+                else if (cls == "TFormMainShip")
                 {
                     c.MainShipWindow = hWnd;
+                    c.IsMainShipVisible = NativeMethods.IsWindowVisible(hWnd);
+                }
+                else if (c.ActiveShipWindow == IntPtr.Zero &&
+                         NativeMethods.IsWindowVisible(hWnd) &&
+                         cls.StartsWith("TForm", StringComparison.Ordinal) &&
+                         !IsIgnoredAuxiliaryWindowClass(cls) &&
+                         NativeMethods.GetMenu(hWnd) != IntPtr.Zero)
+                {
+                    c.ActiveShipWindow = hWnd;
                 }
                 return true;
             }, IntPtr.Zero);
@@ -131,9 +170,19 @@ namespace PostalPro
                 _recentDropOffUntil = DateTime.UtcNow.AddSeconds(10);
                 PopulateDropOffChildren(c);
             }
-            else if (c.MainShipWindow != IntPtr.Zero)
+
+            if (c.MainShipWindow != IntPtr.Zero)
             {
-                PopulateMainShipDropOffButton(c);
+                c.MainDropOffMenuId = FindDropOffMenuCommandId(c.MainShipWindow);
+                if (c.IsMainShipVisible && c.DropOffWindow == IntPtr.Zero)
+                {
+                    PopulateMainShipDropOffButton(c);
+                }
+            }
+
+            if (c.DropOffWindow == IntPtr.Zero && c.ActiveShipWindow != IntPtr.Zero)
+            {
+                PopulateActiveShipContentPanel(c);
             }
 
             // Prune closed dialogs from tracking sets
@@ -179,6 +228,81 @@ namespace PostalPro
                 }
                 return true;
             }, IntPtr.Zero);
+        }
+
+        private static uint FindDropOffMenuCommandId(IntPtr mainShipWindow)
+        {
+            IntPtr hMenu = NativeMethods.GetMenu(mainShipWindow);
+            if (hMenu == IntPtr.Zero) return 0;
+
+            IntPtr fileSub = FindSubMenuByCaption(hMenu, "File");
+            if (fileSub == IntPtr.Zero) return 0;
+
+            IntPtr newShipSub = FindSubMenuByCaption(fileSub, "New Shipment");
+            if (newShipSub == IntPtr.Zero) return 0;
+
+            int count = NativeMethods.GetMenuItemCount(newShipSub);
+            for (int i = 0; i < count; i++)
+            {
+                string cap = GetMenuItemCaption(newShipSub, i);
+                if (cap.Equals("Drop-Off", StringComparison.OrdinalIgnoreCase) ||
+                    cap.Equals("Drop Off", StringComparison.OrdinalIgnoreCase))
+                {
+                    uint id = NativeMethods.GetMenuItemID(newShipSub, i);
+                    if (id != 0 && id != uint.MaxValue) return id;
+                }
+            }
+            return 0;
+        }
+
+        private static IntPtr FindSubMenuByCaption(IntPtr hMenu, string targetCaption)
+        {
+            int count = NativeMethods.GetMenuItemCount(hMenu);
+            for (int i = 0; i < count; i++)
+            {
+                string cap = GetMenuItemCaption(hMenu, i);
+                if (cap.Equals(targetCaption, StringComparison.OrdinalIgnoreCase))
+                {
+                    return NativeMethods.GetSubMenu(hMenu, i);
+                }
+            }
+            return IntPtr.Zero;
+        }
+
+        private static string GetMenuItemCaption(IntPtr hMenu, int pos)
+        {
+            var sb = new StringBuilder(256);
+            int len = NativeMethods.GetMenuString(hMenu, (uint)pos, sb, sb.Capacity, NativeMethods.MF_BYPOSITION);
+            if (len <= 0) return string.Empty;
+            return NormalizeCaption(sb.ToString());
+        }
+
+        private static void PopulateActiveShipContentPanel(DropOffControls c)
+        {
+            NativeMethods.RECT formRect;
+            if (!NativeMethods.GetWindowRect(c.ActiveShipWindow, out formRect)) return;
+
+            IntPtr bestPanel = IntPtr.Zero;
+            long bestArea = 0;
+
+            NativeMethods.EnumChildWindows(c.ActiveShipWindow, (hWnd, lParam) =>
+            {
+                if (NativeMethods.GetParent(hWnd) != c.ActiveShipWindow) return true;
+                if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                if (NativeMethods.GetClassNameText(hWnd) != "TPanel") return true;
+
+                NativeMethods.RECT r;
+                if (!NativeMethods.GetWindowRect(hWnd, out r)) return true;
+                long area = (long)r.Width * (long)r.Height;
+                if (r.Width > 400 && r.Height > 400 && area > bestArea)
+                {
+                    bestArea = area;
+                    bestPanel = hWnd;
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            c.ActiveShipContentPanel = bestPanel;
         }
 
         private static void PopulateDropOffChildren(DropOffControls c)
@@ -242,16 +366,22 @@ namespace PostalPro
             }, IntPtr.Zero);
         }
 
-        public bool IsPostalMateForeground(IntPtr hudHandle)
+        public bool IsPostalMateForeground(IntPtr hudHandle, IntPtr extraOverlayHandle)
         {
             IntPtr fg = NativeMethods.GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
             if (fg == hudHandle) return true;
+            if (extraOverlayHandle != IntPtr.Zero && fg == extraOverlayHandle) return true;
             if (Current.ProcessId == 0) return false;
 
             uint fgPid;
             NativeMethods.GetWindowThreadProcessId(fg, out fgPid);
             return fgPid == Current.ProcessId;
+        }
+
+        public bool IsPostalMateForeground(IntPtr hudHandle)
+        {
+            return IsPostalMateForeground(hudHandle, IntPtr.Zero);
         }
 
         public bool IsDropOffActiveOrOwnedForeground(IntPtr hudHandle)
@@ -268,10 +398,38 @@ namespace PostalPro
 
             bool found = false;
             uint pmPid = Current.ProcessId;
+            // EnumWindows walks top-to-bottom in Z-order; anything below DropOffWindow is behind it
+            // (for example, TFormRateComparison when Drop-Off was opened mid-shipment).
             NativeMethods.EnumWindows((hWnd, lParam) =>
             {
-                if (hWnd == Current.DropOffWindow || hWnd == Current.MainShipWindow) return true;
+                if (hWnd == Current.DropOffWindow) return false;
+                if (hWnd == Current.MainShipWindow || hWnd == Current.ActiveShipWindow) return true;
                 if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                if (!NativeMethods.IsWindowEnabled(hWnd)) return true;
+                uint pid;
+                NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
+                if (pid != pmPid) return true;
+                string cls = NativeMethods.GetClassNameText(hWnd);
+                if (IsIgnoredAuxiliaryWindowClass(cls)) return true;
+                found = true;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public bool HasOpenModalOverShippingScreen()
+        {
+            if (!Current.IsShippingScreenOpen) return false;
+            if (!NativeMethods.IsWindowEnabled(Current.ActiveShipWindow)) return true;
+
+            bool found = false;
+            uint pmPid = Current.ProcessId;
+            NativeMethods.EnumWindows((hWnd, lParam) =>
+            {
+                if (hWnd == Current.ActiveShipWindow) return false;
+                if (hWnd == Current.MainShipWindow) return true;
+                if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                if (!NativeMethods.IsWindowEnabled(hWnd)) return true;
                 uint pid;
                 NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
                 if (pid != pmPid) return true;
@@ -380,17 +538,71 @@ namespace PostalPro
             return true;
         }
 
-        public bool OpenDropOffFromMainScreen()
+        public bool OpenDropOff()
         {
             var c = Refresh();
-            if (c.IsDropOffOpen) return true;
-            if (c.MainDropOffButton != IntPtr.Zero && NativeMethods.IsWindowEnabled(c.MainDropOffButton))
+            if (c.IsDropOffOpen)
             {
-                EmitStatus("Opening Drop-Off screen...");
-                NativeMethods.PostMessage(c.MainDropOffButton, NativeMethods.BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+                FocusTrackingInput();
                 return true;
             }
+
+            if (c.IsMainShipVisible && c.MainShipWindow != IntPtr.Zero)
+            {
+                if (!NativeMethods.IsWindowEnabled(c.MainShipWindow)) return false;
+
+                if (c.MainDropOffButton != IntPtr.Zero && NativeMethods.IsWindowEnabled(c.MainDropOffButton))
+                {
+                    EmitStatus("Opening Drop-Off screen...");
+                    DiagnosticLogger.Info("OpenDropOff: clicking MainDropOffButton on TFormMainShip");
+                    NativeMethods.PostMessage(c.MainDropOffButton, NativeMethods.BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+                    FocusDropOffWhenReadyAsync();
+                    return true;
+                }
+                if (c.MainDropOffMenuId != 0)
+                {
+                    EmitStatus("Opening Drop-Off screen...");
+                    DiagnosticLogger.Info("OpenDropOff: firing WM_COMMAND id=" + c.MainDropOffMenuId + " on visible TFormMainShip");
+                    NativeMethods.PostMessage(c.MainShipWindow, NativeMethods.WM_COMMAND, (IntPtr)c.MainDropOffMenuId, IntPtr.Zero);
+                    FocusDropOffWhenReadyAsync();
+                    return true;
+                }
+                return false;
+            }
+
+            if (c.CanOpenDropOffMidShipment && !HasOpenModalOverShippingScreen())
+            {
+                string shipCls = NativeMethods.GetClassNameText(c.ActiveShipWindow);
+                EmitStatus("Opening Drop-Off (mid-shipment)...");
+                DiagnosticLogger.Info(string.Format(
+                    "OpenDropOff: triggering mid-shipment Drop-Off over {0} via TFormMainShip WM_COMMAND id={1}",
+                    shipCls, c.MainDropOffMenuId));
+                NativeMethods.PostMessage(c.MainShipWindow, NativeMethods.WM_COMMAND, (IntPtr)c.MainDropOffMenuId, IntPtr.Zero);
+                FocusDropOffWhenReadyAsync();
+                return true;
+            }
+
             return false;
+        }
+
+        private void FocusDropOffWhenReadyAsync()
+        {
+            Task.Run(() =>
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    Thread.Sleep(50);
+                    var c = Current;
+                    if (c.IsDropOffOpen &&
+                        c.TrackingEdit != IntPtr.Zero &&
+                        NativeMethods.IsWindow(c.TrackingEdit) &&
+                        NativeMethods.IsWindowEnabled(c.DropOffWindow))
+                    {
+                        NativeMethods.FocusControl(c.DropOffWindow, c.TrackingEdit);
+                        return;
+                    }
+                }
+            });
         }
 
         public bool FocusTrackingInput()
@@ -709,8 +921,9 @@ namespace PostalPro
             var candidateDialogs = new List<IntPtr>();
             NativeMethods.EnumWindows((hWnd, lParam) =>
             {
-                if (hWnd == c.DropOffWindow || hWnd == c.MainShipWindow) return true;
+                if (hWnd == c.DropOffWindow || hWnd == c.MainShipWindow || hWnd == c.ActiveShipWindow) return true;
                 if (!NativeMethods.IsWindowVisible(hWnd)) return true;
+                if (!NativeMethods.IsWindowEnabled(hWnd)) return true;
                 uint pid;
                 NativeMethods.GetWindowThreadProcessId(hWnd, out pid);
                 if (pid != c.ProcessId) return true;
