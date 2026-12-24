@@ -1,6 +1,6 @@
-const PRODUCT_NAME: &str = "QR Hub";
-const FILE_DESCRIPTION: &str = "QR Hub - PostalAnnex+ Amazon QR Code Scanner";
-const ORIGINAL_FILENAME: &str = "QR Hub.exe";
+const PRODUCT_NAME: &str = "Postal Pro";
+const FILE_DESCRIPTION: &str = "Postal Pro - PostalMate Companion & QR Hub";
+const ORIGINAL_FILENAME: &str = "PostalPro.exe";
 const COMPANY_NAME: &str = "PostalAnnex+";
 
 fn main() {

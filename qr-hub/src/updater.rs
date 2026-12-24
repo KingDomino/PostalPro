@@ -15,7 +15,15 @@ use serde::{Deserialize, Serialize};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Embedded release notes for the current version, used as an offline fallback for "What's New?".
-pub const CURRENT_CHANGELOG: &str = "Improved UNPK scanning";
+pub const CURRENT_CHANGELOG: &str = "\
+- Unified Postal Pro with built-in QR Hub scanning, 4\" x 6\" thermal label printing, and direct PostalMate RMA injection\n\
+- Fixed Postal Pro losing track of PostalMate when PostalMate closes and re-opens (timeout-safe Win32 queries + automatic hook recovery)\n\
+- Added mid-shipment floating Drop-Off launcher button and Ctrl+Shift+D trigger\n\
+- Added Windows system tray mode (start/close to tray; press F3 or click tray icon to open Postal Pro)\n\
+- Added SHA-256 verified auto-updates from GitHub Releases\n\
+- Removed the 1-click carrier dropdown mouse hook (F4 carrier menu remains available)";
+
+const CHANGELOG_2_1_2: &str = "Improved UNPK scanning";
 
 const CHANGELOG_2_1_1: &str = "UI Improvements";
 
@@ -53,7 +61,8 @@ const CHANGELOG_2_0_2: &str = "\
 
 /// Embedded release notes by version (newest first), used offline and when a release tag is not yet published.
 pub const EMBEDDED_CHANGELOGS: &[(&str, &str)] = &[
-    ("2.1.2", CURRENT_CHANGELOG),
+    ("2.2.0", CURRENT_CHANGELOG),
+    ("2.1.2", CHANGELOG_2_1_2),
     ("2.1.1", CHANGELOG_2_1_1),
     ("2.1.0", CHANGELOG_2_1_0),
     ("2.0.4", CHANGELOG_2_0_4),
@@ -69,10 +78,10 @@ pub struct VersionChangelog {
 }
 
 /// Release asset filename for Windows x86_64 builds.
-pub const ASSET_X64: &str = "QR-Hub-windows-x64.exe";
+pub const ASSET_X64: &str = "PostalPro-windows-x64.exe";
 
 /// Release asset filename for Windows ARM64 builds.
-pub const ASSET_ARM64: &str = "QR-Hub-windows-arm64.exe";
+pub const ASSET_ARM64: &str = "PostalPro-windows-arm64.exe";
 
 /// Combined SHA-256 checksum manifest attached to every GitHub Release.
 pub const CHECKSUMS_ASSET: &str = "checksums.txt";
@@ -537,7 +546,7 @@ mod online {
         reqwest::blocking::Client::builder()
             .timeout(timeout)
             .https_only(true)
-            .user_agent(format!("QRHub/{CURRENT_VERSION}"))
+            .user_agent(format!("PostalPro/{CURRENT_VERSION}"))
             .build()
     }
 
@@ -660,7 +669,7 @@ mod online {
 
         // 2. Stream the binary into %TEMP% while hashing it.
         let temp = TempFile(std::env::temp_dir().join(format!(
-            "QR-Hub-update-{}-{}.exe",
+            "PostalPro-update-{}-{}.exe",
             std::process::id(),
             update.version.replace(['/', '\\', ' '], "_")
         )));
@@ -686,7 +695,7 @@ mod online {
             // exit, so restore from the verified download while we still have it.
             if !exe_path.exists() && fs::copy(&temp.0, &exe_path).is_err() {
                 return Err(format!(
-                    "Update failed and QR Hub could not be restored ({e}). Please reinstall it from GitHub Releases."
+                    "Update failed and Postal Pro could not be restored ({e}). Please reinstall it from GitHub Releases."
                 ));
             }
             return Err(format!("Failed to replace running executable: {e}"));
@@ -702,7 +711,7 @@ mod online {
         }
         relaunch.spawn().map_err(|e| {
             format!(
-                "Update installed. Please close and reopen QR Hub (automatic restart failed: {e})."
+                "Update installed. Please close and reopen Postal Pro (automatic restart failed: {e})."
             )
         })?;
         let _ = emit(UpdateEvent::ReadyToRestart);
@@ -842,8 +851,8 @@ mod tests {
 
     #[test]
     fn selects_correct_windows_asset_per_architecture() {
-        assert_eq!(ASSET_X64, "QR-Hub-windows-x64.exe");
-        assert_eq!(ASSET_ARM64, "QR-Hub-windows-arm64.exe");
+        assert_eq!(ASSET_X64, "PostalPro-windows-x64.exe");
+        assert_eq!(ASSET_ARM64, "PostalPro-windows-arm64.exe");
         #[cfg(target_arch = "aarch64")]
         assert_eq!(EXPECTED_ASSET, ASSET_ARM64);
         #[cfg(not(target_arch = "aarch64"))]
@@ -922,7 +931,8 @@ mod tests {
 
     #[test]
     fn current_changelog_is_populated() {
-        assert!(CURRENT_CHANGELOG.contains("Improved UNPK scanning"));
+        assert!(CURRENT_CHANGELOG.contains("Postal Pro"));
+        assert!(CHANGELOG_2_1_2.contains("Improved UNPK scanning"));
         assert!(CHANGELOG_2_1_1.contains("UI Improvements"));
         assert!(CHANGELOG_2_1_0.contains("What's New?"));
         assert!(CHANGELOG_2_0_4.contains("update channel"));

@@ -1,9 +1,10 @@
-# PostalPro & QR Hub — PostalMate Integration Specification
+# Postal Pro — PostalMate Companion & QR Hub Specification
 
-> **Status:** Active Prototype / Working v1 (Drop-Off Screen + QR Hub Merge Verified Live)  
-> **Target Environment:** Windows 10/11 (x64), PostalMate v14.8.2.5 (`PM_Win.exe`), CashMate (`Cashmate.exe`), PMTools v18.8.2102, Firebird 3.0.13 SuperServer  
-> **Primary Merged Codebase:** `qr-hub/` (Rust + `eframe`/`egui` + Win32 `windows 0.58`)  
-> **Reference Standalone Prototype:** `src/` + `build.ps1` (C# .NET Framework 4.8 WinForms/Win32)
+> **Version:** `v2.2.0` (Unified Native Rust Executable — `PostalPro.exe`)
+> **Repository:** [`KingDomino/PostalPro`](https://github.com/KingDomino/PostalPro)
+> **Target Environment:** Windows 10/11 (x64 / ARM64), PostalMate v14.8.2.5 (`PM_Win.exe`), CashMate (`Cashmate.exe`), PMTools v18.8.2102, Firebird 3.0.13 SuperServer
+> **Primary Codebase:** `qr-hub/` (Rust + `eframe`/`egui` + Win32 `windows 0.58`)
+> **Legacy Reference Prototype:** `src/` (historical C# .NET Framework 4.8 WinForms/Win32 prototype — superseded by Rust `PostalPro.exe`)
 
 ---
 
@@ -19,7 +20,7 @@
 | **Database** | `C:\ProgramData\PC Synergy\PostalMate\DB\PCS.fdb` (270 MB, ODS 12.0) | **Firebird 3.0.13 SuperServer** (32-bit Windows service, TCP port `3050`, alias `PCS`, `DefaultDbCachePages = 30K`) | MVCC allows non-blocking **read-only** SQL queries; **direct writes are unsafe** and prohibited for transactional records |
 
 ### 1.2 Why PostalMate Cannot Simply Be Replaced
-Inspecting `C:\ProgramData\PC Synergy\PostalMate\Log\` confirms PostalMate executes live, authenticated retail-channel carrier APIs that tie directly to store commissions, manifests, and bookkeeping:
+Inspecting `C:\ProgramData\PC Synergy\PostalMate\Log\` confirms PostalMate executes live, authenticated retail-channel carrier APIs tied directly to store commissions, manifests, and bookkeeping:
 * **FedEx:** Onsite 2.0 drop-offs (`validateTenderedScanEvents`, `tenderedScanEvents`, `seEndOfDayReq`), Hold at Location (`halscanevents`), and FedEx QR label redemption (`ReqQRCode_FEDEX_EXPRESS`).
 * **UPS:** ASO rates/shipments, Access Point / RPDO drop-offs, and pickup manifests.
 * **USPS / DHL / Regional / Returns:** Endicia, USPS Label Broker QRs, DHL retail, Happy Returns (`HappyReturn_LoginReq` / `HappyReturn_Label`), and Annex Brands / PostalAnnex franchise batch reporting (`_ReqFREDBatch`).
@@ -28,24 +29,25 @@ Inspecting `C:\ProgramData\PC Synergy\PostalMate\Log\` confirms PostalMate execu
 ### 1.3 Core Strategic Principle: Hybrid External Companion
 * **Never** patch, hook internals, DLL-inject into, or decompile `PM_Win.exe` / `Cashmate.exe` (respecting `License.txt` Sections 3 & 5).
 * **Never** write directly to PostalMate's transactional tables in `PCS.FDB`.
-* **Do** build fast, external Win32 overlays, hotkeys, QR pipelines, and (future) read-only Firebird views that sit alongside PostalMate and automate repetitive counter flows cleanly.
+* **Do** build fast, external Win32 overlays, hotkeys, ephemeral QR tools, and (future) read-only Firebird views that sit alongside PostalMate and automate repetitive counter flows cleanly.
 
 ---
 
 ## 2. Verified Live Win32 Map of PostalMate (`PM_Win.exe`)
 
-### 2.1 Discovered Top-Level Delphi Forms
+### 2.1 Discovered Top-Level Delphi Forms & Dialogs
 All forms run at **Standard (non-elevated)** Windows integrity level (no UAC needed for Win32 automation):
-* `TFormMainShip` — Main shipping hub (`TBitBtn`: *"Drop-off with carrier label"*, *"Parcel or document"*, *"Quick Postage"*, *"Consolidate packages"*, *"P.O.S."*)
-* `TFormDropOff` — Carrier Drop-Off screen (primary v1 target)
-* `TFormPMReceiptPrintConfirm` — *"Receipt Options"* modal popup after clicking Record
-* `TFormDropOffQRCode` — PostalMate's native *"Scan or enter QR code"* dialog (FedEx / USPS QRs)
-* `TFrmWaitDialog` — Transient carrier-submission wait spinner
-* **Future menu targets already enumerated in `PM_Win.exe`:**
-  * `TFormCustomerFindMain`, `TFormShipToFindMain`
-  * `TFormDimensionsPackageMain`, `TFormDimensionsObjectMain`, `TFormWeightMain`
-  * `TFormRateComparison`, `TFormDeclaredValueMain`, `TFormPackageDetails`
-  * `TFormAddonSelection`, `TFormInternationalCustoms`, `TFormStorePack`
+* `TFormMainShip` — Main shipping hub (`TBitBtn`: *"Drop-off with carrier label"*, *"Parcel or document"*, *"Quick Postage"*, *"Consolidate packages"*, *"P.O.S."*), plus `TTabSheet` *"Other Activities"* and hidden `File → New Shipment → Drop-Off` menu item.
+* `TFormDropOff` — Carrier Drop-Off screen (primary target).
+* `TFormShipToFindMain` — Recipient / Ship-To lookup screen (`TCheckBox` *"Show only records for this customer"*).
+* `TFormCustomerFindMain` — Customer lookup screen (hovering the list spawns `THintWindow` + `SysShadow` / `MicrosoftWindowsTooltip`, which must be ignored when checking for blocking modals).
+* `TFormPMReceiptPrintConfirm` — *"Receipt Options"* modal popup after clicking Record.
+* `TFormDropOffQRCode` — PostalMate's native *"Scan or enter QR code"* dialog (FedEx / USPS QRs).
+* `TFormOnlineError` — *"Online Transaction Incomplete"* dialog (e.g., `CommercialInvoice-Error Code:58203 / Invalid tracking number` when recording a non-1Z code under UPS; `TBitBtn` `"OK"` + `"Help"`, `"Exit this screen."` pre-selected).
+* `#32770` `"Confirm"` (`DirectUIHWND` + `Button` `&Yes`/`&No`) — Windows TaskDialog warning when switching a non-1Z row from `Auto-detect` to `UPS`.
+* `#32770` `"Error"` (`DirectUIHWND` + `Button` `OK`) — Windows TaskDialog warning *"UPS Access Point™ upload failed..."* (verified strictly via UIA `IUIAutomation` text match before auto-dismissing).
+* `TFrmWaitDialog` — Transient carrier-submission wait spinner.
+* **Mid-shipment forms:** `TFormCustomerFindMain`, `TFormShipToFindMain`, `TFormDimensionsPackageMain`, `TFormDimensionsObjectMain`, `TFormWeightMain`, `TFormRateComparison`, `TFormDeclaredValueMain`, `TFormPackageDetails`, `TFormAddonSelection`, `TFormInternationalCustoms`, `TFormStorePack`.
 
 ### 2.2 Exact Verified Controls on `TFormDropOff`
 
@@ -54,64 +56,94 @@ All forms run at **Standard (non-elevated)** Windows integrity level (no UAC nee
 | Tracking input | `TEdit` | Parent `TGroupBox` *"Scan or enter tracking number"* | `(196, 220, 380×36)`, **`EM_GETLIMITTEXT = 70`** |
 | Submit tracking | `TBitBtn` | `"OK"` | `(581, 220, 88×36)` |
 | PostalMate native QR | `TBitBtn` | `"Print QR code label"` | `(674, 220, 262×36)` |
-| Scanned packages table | `TDBGrid` | Child `TDBGridInplaceEdit` | `(196, 272, 740×359)` |
+| Scanned packages table | `TDBGrid` | Child `TDBGridInplaceEdit` `(615, 302, 210×27)` + popup `TPopupDataList` `(615, 329, 210×163)` | `(196, 272, 740×359)` |
 | Delete row | `TBitBtn` | `"Delete"` | `(196, 649, 158×68)` |
 | No receipts toggle | `TCheckBox` | `"No receipts"` | `(194, 747, 240×29)` (supports `BM_GETCHECK` / `BM_CLICK`) |
 | Footer bar | `TPanel` | Bottom action panel | `(147, 872, 1386×105)` — open left zone `x=159..930` hosts our HUD |
 | Record batch | `TBitBtn` | `"Record"` | `(943, 881, 193×87)` |
 | Close screen | `TBitBtn` | `"Close"` | `(1136, 881, 192×87)` |
 
-### 2.3 Exact Verified `TDBGrid` Column Geometry (`740px` wide)
+### 2.3 Exact Verified `TDBGrid` & Carrier Dropdown Geometry
 * **Header bottom border:** `y = 29`
-* **Left row-indicator gutter:** `x = 0..35` (active row marked by solid black `►` triangle, e.g., row 1 peak at `y = 43`)
+* **Left row-indicator gutter:** `x = 0..35` (active row marked by solid black `►` triangle)
 * **Column 1 — Tracking Number:** `x = 36..418` (`4.9% .. 56.5%`)
 * **Column 2 — Carrier Dropdown:** `x = 419..629` (**`56.5% .. 85.5%`**, center `~71%`)
+  * `TDBGridInplaceEdit` is a Delphi lookup column that **ignores typed characters** even though `ES_READONLY=False`.
+  * Clicking the right-hand dropdown arrow opens `TPopupDataList` (`7` carrier rows; Row 0 = `Auto-detect` highlighted in Windows selection blue `#0078D7`, Row 1 = `UPS` immediately below it).
 * **Column 3 — Charge / Status:** `x = 630..723` (`85.5% .. 97.7%`)
 * **Vertical Scrollbar:** `x = 724..740`
 
 ### 2.4 Exact Verified `TFormPMReceiptPrintConfirm` ("Receipt Options")
 * **Both `Printed` and `Emailed` are custom Delphi `TSSCheckBox` controls** (`Style = 0x54010000`) — standard Win32 `BM_GETCHECK` always returns `0`.
 * **Both start checked by default** when the dialog opens (`PrintWindow` reveals solid black `✓` glyphs in `x = 4..26, y = 4..28`).
-* Action button: `TBitBtn` `"OK"` (and `"Help"`).
-* **Safe auto-dismiss protocol (verified live 4/4 in ~75 ms):**
-  1. Capture both `TSSCheckBox` controls via `PrintWindow` + `GetDIBits` (works even if occluded).
-  2. If `Emailed` is checked → send `WM_LBUTTONDOWN`/`WM_LBUTTONUP` (with tagged cursor-click fallback) to uncheck it.
-  3. If `Printed` is unchecked → toggle it checked.
-  4. **Hard verification gate:** Re-read both checkboxes and **only click `OK` if `Printed == true && Emailed == false`**. Otherwise abort safely and leave the dialog visible.
+* **Safe auto-dismiss protocol (verified live in ~75 ms):**
+  1. Capture both `TSSCheckBox` controls via `PrintWindow` + `GetDIBits`.
+  2. Uncheck `Emailed` and ensure `Printed` is checked.
+  3. **Hard verification gate:** Re-read both checkboxes and **only click `OK` if `Printed == true && Emailed == false`**. Otherwise abort safely.
 
 ---
 
-## 3. Merged Architecture: QR Hub + PostalMate Integration (`qr-hub/`)
+## 3. Unified Postal Pro v2.2.0 Architecture (`qr-hub/`)
 
-Merging PostalPro into [KingDomino/Postal-Annex-QR-Hub](https://github.com/KingDomino/Postal-Annex-QR-Hub) unifies QR scanning, silent 4×6 Win32 GDI thermal printing, GitHub SHA-256 auto-updates, and PostalMate counter automation into a **single native Rust executable**.
+All PostalMate automation, QR Hub scanning/printing, system tray lifecycle, installer/migration, and SHA-256 GitHub auto-updates are unified into a **single native Rust binary (`PostalPro.exe`)**.
 
-### 3.1 Module Structure (`qr-hub/src/postalmate/`)
-* **`mod.rs`** — Cross-platform `PostalMateHandle`, `PostalMateCommand`, `PostalMateEvent`, `PostalMateStatus`, `should_auto_intercept_in_postalmate()`, and `is_streaming_qr_prefix()`.
-* **`bridge.rs`** — Pure Win32 (`windows = "0.58"`) PostalMate controller:
-  * Process & control discovery (`CreateToolhelp32Snapshot`, `EnumWindows`, `EnumChildWindows`).
-  * Direct tracking injection (`WM_SETTEXT` + `EN_CHANGE` + `PostMessageW(OK, BM_CLICK)`) — no clipboard clobbering.
-  * `PrintWindow` + `GetDIBits` inspection for `TSSCheckBox` and `TDBGrid` active-row `►` triangle detection.
-  * 1-click `TDBGrid` Carrier dropdown fixer + `F4` active-row Carrier column opener.
-  * Verified `TFormPMReceiptPrintConfirm` auto-skip.
-* **`hud.rs`** — Native Win32 GDI `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` overlay bar docked cleanly into `TFormDropOff`'s bottom-left footer (0% GPU/winit overhead, never steals focus, draggable, strict borrow-drop discipline before every `SetWindowPos`/`ShowWindow` to prevent `WndProc` re-entrancy).
-* **`worker.rs`** — Dedicated Win32 message-pump thread hosting `WH_KEYBOARD_LL`, `WH_MOUSE_LL`, `SetWinEventHook(EVENT_SYSTEM_DIALOGSTART / EVENT_OBJECT_SHOW)`, 75 ms polling timer (matched against the OS-returned timer ID), and streaming QR prefix interceptor.
+### 3.1 Application Lifecycle, Branding & Installer
+* **Quiet System Tray Mode (`tray.rs`, `main.rs`, `app.rs`):**
+  * Always launches quietly into the Windows system tray (never pops open QR Hub on startup; window initialized off-screen and enforced hidden until summoned).
+  * Single-instance mutex: attempting to launch `PostalPro.exe` while already running displays a clean notice (*"Postal Pro is already running (check your system tray)."*) instead of opening QR Hub or spawning a duplicate process.
+  * Clicking `X` on Settings or QR Hub **never kills Postal Pro** — it hides to tray (only **Tray → Exit Postal Pro** terminates the app).
+  * Left-clicking the tray icon opens **Postal Pro Settings** (QR Hub is decoupled from the tray and only exists on PostalMate's Drop-Off screen).
+* **Self-Installer & Redundant QR Hub Cleanup (`installer.rs`):**
+  * Installs to `%LOCALAPPDATA%\PostalPro\PostalPro.exe`, creates `Postal Pro.lnk`, and registers `HKCU\...\Uninstall\PostalPro`.
+  * Automatically detects and removes legacy standalone **QR Hub** installations (`QR Hub.exe`, `QR-Hub.exe`, `PostalAnnexQRScanner.exe`, `%LOCALAPPDATA%\QR Hub\`, shortcuts, Installed Apps / Run registry entries) while preserving `%APPDATA%\QR Hub\config.json` for automatic config migration.
+* **Config & Auto-Updater (`config.rs`, `updater.rs`, `.github/workflows/`):**
+  * Stores configuration at `%APPDATA%\PostalPro\config.json` (auto-migrating from `%APPDATA%\QR Hub\config.json` and updating `github_repo` to `KingDomino/PostalPro`).
+  * Runtime log at `%APPDATA%\PostalPro\postalpro.log`.
+  * GitHub Releases auto-updater checks `KingDomino/PostalPro` for `PostalPro-windows-x64.exe` / `PostalPro-windows-arm64.exe` with mandatory `checksums.txt` SHA-256 verification.
+  * Root GitHub Actions workflows: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) and [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
-### 3.2 Implemented Counter Workflows & Shortcuts
+### 3.2 PostalMate Module Structure (`qr-hub/src/postalmate/`)
+* **`mod.rs`** — Cross-platform `PostalMateHandle`, `PostalMateCommand`, `PostalMateEvent`, `PostalMateStatus`, `should_auto_intercept_in_postalmate()`, `is_streaming_qr_prefix()`, and `should_set_ups_carrier()`.
+* **`bridge.rs`** — Resilient Win32 PostalMate controller:
+  * **Close/Reopen Resilience:** Timeout-safe cross-process `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG | SMTO_BLOCK, 50ms)` + `IsHungAppWindow` checks prevent low-level hook eviction when `PM_Win.exe` exits or hangs; multi-PID discovery prefers the PID with active `TForm*` windows; `reset_for_restart()` clears cached HWNDs on PID transitions.
+  * **Mid-Shipment Drop-Off Discovery:** Reads `TFormMainShip`'s hidden `File → New Shipment → Drop-Off` menu command ID and tracks active shipping forms while ignoring hover tooltips/shadows (`THintWindow`, `SysShadow`, `MicrosoftWindowsTooltip`, `tooltips_class32`, `WS_EX_TRANSPARENT`, `WS_EX_NOACTIVATE`) so customer-list hover hints never hide the floating Drop-Off button.
+  * **Ship-To Customer Filter Auto-Check (`TFormShipToFindMain`):** One-time per-visit check (~180 ms settle delay) that checks `"Show only records for this customer"` if unchecked (leaving manual unchecking alone afterward and preserving search box focus).
+  * **Other Activities Tab Placement:** Tracks `TFormMainShip` → `TTabSheet` `"Other Activities"` and footer `TPanel` to anchor the `"Postal Pro Settings"` button cleanly in the whitespace below the 5 pre-existing buttons.
+  * **QR Hub → Drop-Off Injection & Auto-UPS Workflow:**
+    1. Injects the copied/extracted code into `TrackingEdit` + clicks `OK`.
+    2. For `1Z...` codes: skips carrier override (PostalMate already auto-detects UPS).
+    3. For all other QR codes: temporarily hides QR Hub so it cannot occlude `TDBGrid`, clicks the active row's Carrier cell and dropdown arrow to open `TPopupDataList`, measures Row 0 (`Auto-detect` blue highlight) via `PrintWindow`, and clicks Row 1 (`UPS`).
+    4. Automatically dismisses all 3 non-1Z UPS warnings without touching unrelated PostalMate dialogs:
+       * `#32770` `"Confirm"` (`&Yes`/`&No` TaskDialog via `click_task_dialog_button`, handling inactive TaskDialogs).
+       * `TFormOnlineError` (`"Online Transaction Incomplete"`, strictly while `TFormDropOff` is open).
+       * `#32770` `"Error"` (`"UPS Access Point™ upload failed..."`, verified via background-thread `IUIAutomation` text match).
+    5. Automatically restores QR Hub to the foreground after dismissing the warnings so you can keep scanning consecutive QRs until you close it.
+* **`hud.rs`** — Native Win32 GDI `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` Drop-Off footer HUD bar. Includes **Record + Email**, **QR Hub [F3]**, **PM QR**, **Receipt: PRINT**, **Delete**, **Scan Box**, **Carrier ▾ [F4]**, **No-Email** toggle, and status feedback. (Redundant *Record & Print* button and buggy *1-Click* carrier mouse hook removed; `Ctrl+Enter` and `F4` keybinds preserved.)
+* **`quick_dropoff.rs`** — Native Win32 GDI floating `"Drop-Off / Ctrl+Shift+D"` launcher for mid-shipment screens (ported from legacy C# into Rust).
+* **`settings_btn.rs`** — Native Win32 GDI `"Postal Pro Settings"` button rendered in the whitespace below the 5 existing buttons on `TFormMainShip` → `"Other Activities"`.
+* **`tray.rs`** — Native Win32 `Shell_NotifyIconW` tray icon, tooltip, update balloon notifications, and right-click menu.
+* **`worker.rs`** — Dedicated Win32 message-pump thread hosting `WH_KEYBOARD_LL` (no `WH_MOUSE_LL`), `SetWinEventHook(EVENT_SYSTEM_DIALOGSTART / EVENT_OBJECT_SHOW)`, 75 ms polling timer, automatic hook reinstallation on PostalMate PID open/restart, and ephemeral QR Hub focus-loss auto-close.
 
-#### Streaming Return-QR Interception (Inside PostalMate Drop-Off)
-Because PostalMate's `TrackingEdit` has a hard 70-character limit (`EM_GETLIMITTEXT = 70`), Amazon QRs (80–150+ chars) would otherwise truncate and trigger *"Tracking number too long"*:
-1. As the scanner types into `TrackingEdit`, `kb_hook_proc` mirrors printable characters (`ToUnicodeEx` with live `GetAsyncKeyState(VK_SHIFT)` + `GetKeyState(VK_CAPITAL)`).
-2. As soon as the first 3–5 characters match **`AFNLF`**, **`UNPK-`**, or **`HR|`** (case-insensitive for Caps Lock inversion):
-   * Immediately clears those 3–5 chars from `TrackingEdit` (`PostMessageW(EM_SETSEL)` + `PostMessageW(WM_CLEAR)`).
-   * Swallows every remaining character and the trailing `Enter` in Rust until the full untruncated payload is captured.
-3. Emits `InterceptedQrScan` → QR Hub prints the complete 4×6 thermal QR label (popping forward for **`Y`/`N`** confirmation on *Customer Packed* or *Happy Return*), then injects **only the clean extracted RMA / content** into `TrackingEdit` + clicks `OK`.
-4. Regular pre-labeled carrier barcodes (FedEx, USPS, DHL, pre-labeled `1Z...` UPS) never match those prefixes and pass straight into PostalMate untouched.
+### 3.3 Ephemeral QR Hub Behavior
+QR Hub is strictly scoped to PostalMate's Drop-Off screen so it can never clutter normal counter workflows or be left open accidentally:
+* **Only accessible on Drop-Off:** Opened via the Drop-Off HUD `"QR Hub [F3]"` button or pressing `F3` on `TFormDropOff` (automatically closes if `TFormDropOff` closes).
+* **Hidden from Windows Task Switcher & Taskbar:** Uses `.with_taskbar(false)` plus `WS_EX_TOOLWINDOW` (clearing `WS_EX_APPWINDOW`) so it never appears in `Alt+Tab` or the Windows taskbar.
+* **`Esc` returns to Drop-Off:** Pressing `Esc` in QR Hub (when no sub-modal is open) hides QR Hub immediately and returns focus to PostalMate's `Tracking` box.
+* **Click-off auto-close:** Clicking anywhere outside QR Hub closes it immediately (while honoring grace periods and modal checks during UPS carrier switching and warning auto-dismissals so QR scans return seamlessly to QR Hub).
+* **Single-click reopen:** `HideWindow` events only reset UI state without queuing delayed `ViewportCommand::Visible(false)` commands, and `summon_main_window` emits before `ShowWindow` so reopening after click-off works cleanly on the first click or `F3`.
 
-#### Complete Keyboard Shortcut Reference
+### 3.4 Postal Pro Settings UI (`qr-hub/src/ui/settings.rs`)
+Dedicated standalone 3-tab Settings window reachable from **Other Activities → Postal Pro Settings** or by clicking the **Postal Pro** system tray icon:
+1. **PostalMate:** Integration enable/disable, Drop-Off HUD, Mid-Shipment Drop-Off button, Receipt Options auto-skip, Ship-To customer filter auto-check, QR Hub auto-inject & UPS carrier switch, UPS warning auto-dismiss, overlay position reset.
+2. **QR & Printer:** Thermal printer selection, 4×6 label test print, millimeter alignment offsets.
+3. **Updates & App:** Version info, GitHub repository (`KingDomino/PostalPro`), manual update check & SHA-256 one-click update installer, changelog viewer.
+
+### 3.5 Complete Keyboard Shortcut Reference
 
 | Shortcut | Scope | Action |
 |---|---|---|
-| **`F3`** | PostalMate ↔ QR Hub | Bidirectional toggle: summons QR Hub (for `1Z...` phone QRs, reprints, settings) and re-pressing `F3` returns straight to PostalMate Drop-Off (focusing scan box) |
+| **`F3`** | `TFormDropOff` ↔ QR Hub | Summons ephemeral QR Hub (scoped strictly to Drop-Off); re-pressing `F3` closes QR Hub back to Drop-Off |
+| **`Esc`** | QR Hub | Closes QR Hub immediately and returns focus to PostalMate Drop-Off's tracking input |
 | **`Ctrl+Enter`** | `TFormDropOff` | Record & Print immediately (auto-skips `Receipt Options` email popup) |
 | **`Ctrl+Shift+Enter`** | `TFormDropOff` | Record & explicitly show `Receipt Options` (for email receipts) |
 | **`Ctrl+Q`** | `TFormDropOff` | Open PostalMate's native *"Print QR code label"* menu |
@@ -120,52 +152,45 @@ Because PostalMate's `TrackingEdit` has a hard 70-character limit (`EM_GETLIMITT
 | **`F2`** / **`Ctrl+L`** | `TFormDropOff` | Focus tracking number scan box |
 | **`F4`** | `TFormDropOff` | Jump directly to active row's **Carrier** column and open dropdown |
 | **`Esc`** | `TFormDropOff` | Close Drop-Off screen (only when no modal/dropdown is open) |
-| **`Ctrl+Shift+D`** | `TFormMainShip` | Jump straight from PostalMate main screen into Drop-Off |
+| **`Ctrl+Shift+D`** | `TFormMainShip` & Mid-Shipment | Jump straight into Drop-Off from main hub or mid-shipment screens |
 | **`Y`** / **`N`** | QR Hub Prompt | Fast keyboard confirmation on *Customer Packed* / *Happy Return* prompts |
 
-#### Settings (`%APPDATA%\QR Hub\config.json` → `postalmate` section)
-All toggles live under **Settings → POSTALMATE INTEGRATION** with `#[serde(default)]` backward compatibility:
-* `enabled`, `show_dropoff_hud`, `auto_skip_email_receipt`, `fix_carrier_dropdown`, `auto_inject_dropoff`, `intercept_qr_in_postalmate`, `return_focus_after_scan`, `hud_offset_x`, `hud_offset_y`, `carrier_col_start` (`0.565`), `carrier_col_end` (`0.855`).
+---
+
+## 4. Changelog Summary (v2.2.0 Milestone)
+
+Completed in this release:
+* [x] Fixed Postal Pro losing track of PostalMate across `PM_Win.exe` close/reopen cycles (timeout-safe cross-process Win32 reads, multi-PID discovery, automatic hook reinstallation on PID transitions).
+* [x] Re-implemented and unified QR Hub under **Postal Pro** (`PostalPro.exe`, v2.2.0) with quiet system tray mode, close-to-tray behavior, and single-instance "already running" notice.
+* [x] Added automatic detection and removal of redundant legacy standalone **QR Hub** installations during Postal Pro install/startup (preserving `%APPDATA%\QR Hub\config.json` for migration).
+* [x] Configured GitHub Releases auto-updater (`KingDomino/PostalPro`) with SHA-256 verification plus root CI & release GitHub Actions workflows.
+* [x] Removed buggy 1-click carrier dropdown mouse hook (`WH_MOUSE_LL`) and redundant *Record & Print* HUD button (retaining `F4` and `Ctrl+Enter` shortcuts).
+* [x] Ported mid-shipment floating Drop-Off launcher (`quick_dropoff.rs`) into Rust and fixed hover tooltip (`THintWindow`/`SysShadow`) hiding bug on customer lists.
+* [x] Added one-time per-visit auto-check for *"Show only records for this customer"* on `TFormShipToFindMain`.
+* [x] Added dedicated 3-tab **Postal Pro Settings** UI + `"Postal Pro Settings"` button on `TFormMainShip` → `"Other Activities"`.
+* [x] Implemented end-to-end QR Hub → PostalMate Drop-Off automation: inject copied code, auto-switch non-1Z rows from `Auto-detect` to `UPS` via `TPopupDataList`, auto-dismiss `#32770` *"Confirm"*, `TFormOnlineError` (*"Online Transaction Incomplete"*), and UIA-verified `#32770` *"Error"* (*"UPS Access Point™ upload failed"*), and return cleanly to QR Hub.
+* [x] Made QR Hub strictly ephemeral (`Esc` closes to Drop-Off, hidden from taskbar & `Alt+Tab` via `WS_EX_TOOLWINDOW`, click-off auto-close, race-free first-click reopen).
 
 ---
 
-## 4. Roadmap — What We Discussed & Future Phases
+## 5. Future Roadmap
 
-### Phase 2: Polish & Hardening on Drop-Off + QR Hub
-* [ ] Live-verify direct `WM_SETTEXT` + `OK` injection and streaming Amazon QR capture end-to-end with real 2D scanner hardware (including Caps Lock on/off, `AFNLFBF`, `AFNLF`, `HR|`, `UNPK-`, and `F3` → `1Z...`).
-* [ ] Auto-select Carrier in `TDBGrid` after injecting known QR routes (e.g., `HR|` → UPS per QR Hub's warning badge; `AFNLFBF`/`AFNLF` → configured store carrier) or auto-open the Carrier picker when PostalMate sets `Auto-Detect`.
+* [ ] Re-implement a reliable, non-intrusive 1-click carrier dropdown interaction (without buggy global `WH_MOUSE_LL` side effects).
 * [ ] Route FedEx / USPS Label Broker QRs automatically into PostalMate's native `TFormDropOffQRCode` dialog when scanned in `TrackingEdit`.
-* [ ] Add optional tray minimize / run-in-background mode for QR Hub so closing the window keeps PostalMate integration active until explicitly exited.
-* [ ] Upstream or sync clean PR/release workflow with GitHub Actions (`x86_64-pc-windows-msvc` + `aarch64-pc-windows-msvc`).
-
-### Phase 3: Expanding Into Other PostalMate Menus (`screens/` Registry)
-Refactor `src/postalmate/` into per-form screen handlers as we expand beyond Drop-Off:
-* [ ] **`TFormMainShip`:** Keyboard-driven launch bar (`Ctrl+1..5` for Ship/Mail, Drop-Off, Quick Postage, Receive/Hold, P.O.S.).
-* [ ] **`TFormCustomerFindMain` & `TFormShipToFindMain`:** Fast keyboard shortcuts and instant fuzzy lookup companion overlay.
-* [ ] **`TFormDimensionsPackageMain` / `TFormRateComparison`:** Preset box-dimension hotkeys (common store box sizes) to skip repetitive typing.
-
-### Phase 4: Read-Only Firebird (`PCS.FDB`) Companion Acceleration (Optional)
-* [ ] Authorized **read-only** connection to local/LAN Firebird 3.0.13 (`localhost:3050`, alias `PCS`, `READ COMMITTED` MVCC snapshots — never blocking PostalMate writers, zero direct writes).
-* [ ] Sub-50 ms global search across customers, Ship-To addresses, mailboxes (PMBs), tracking history, and drop-off receipt reprints.
-* [ ] Closed-loop drop-off verification (confirming scanned tracking numbers committed to `PCS.FDB`) and custom SMS/email/receipt templates.
+* [ ] Additional PostalMate screen shortcuts (`TFormMainShip`, `TFormCustomerFindMain`, `TFormDimensionsPackageMain`, `TFormRateComparison`).
+* [ ] Optional read-only Firebird (`PCS.FDB`) companion search and closed-loop verification.
 
 ---
 
-## 5. Build & Test Reference
+## 6. Build & Test Reference
 
-### Rust Merged App (`qr-hub/`)
+### Rust Unified App (`qr-hub/`)
 ```powershell
-# Local Windows build with rustup (x86_64-pc-windows-gnullvm) + portable llvm-mingw
+# Local Windows build with rustup (x86_64-pc-windows-gnullvm) + llvm-mingw
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\llvm-mingw\bin;$env:PATH"
 cd qr-hub
 cargo test
 cargo build --release
-# Output: qr-hub\target\release\QR-Hub.exe (run with --portable to test without installing)
+# Deploy to dist\PostalPro.exe and %LOCALAPPDATA%\PostalPro\PostalPro.exe
 ```
-*(GitHub Actions CI continues targeting `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` seamlessly.)*
-
-### Legacy Standalone C# Prototype (`src/` + `build.ps1`)
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-# Output: dist\PostalPro.exe
-```
+Or run [`build.ps1`](build.ps1) from the repo root. GitHub Actions CI builds `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` release artifacts with `checksums.txt`.

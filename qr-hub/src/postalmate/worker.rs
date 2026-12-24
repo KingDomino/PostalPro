@@ -1,5 +1,6 @@
 //! Dedicated Win32 message-pump thread for PostalMate hooks, `SetWinEventHook` dialog
-//! watcher, native HUD bar, and bidirectional channel communication with QR Hub's UI.
+//! watcher, Drop-Off HUD bar, mid-shipment Quick Drop-Off button, Windows system tray
+//! icon, and resilient PostalMate restart/hook recovery.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, Sender};
@@ -15,29 +16,45 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RSHIFT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, GetWindowThreadProcessId, IsIconic, KillTimer,
-    PostQuitMessage, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    EVENT_OBJECT_SHOW, EVENT_SYSTEM_DIALOGSTART, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONUP, WM_SYSKEYDOWN, WM_TIMER,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, EVENT_OBJECT_SHOW,
+    EVENT_SYSTEM_DIALOGSTART, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_TIMER,
 };
 
 use crate::config::PostalMateConfig;
 use crate::postalmate::bridge::{
-    bring_window_to_front, find_window_by_title, get_window_rect, hwnd, is_grid_popup_open,
-    translate_vk_to_string, PostalMateBridge, SYNTHETIC_TAG,
+    bring_window_to_front, find_window_by_title, get_window_rect, hide_window, hwnd,
+    is_grid_popup_open, show_window_and_focus, translate_vk_to_string, DropOffControls,
+    PostalMateBridge, SYNTHETIC_TAG,
 };
 use crate::postalmate::hud::{HudAction, HudState, HudWindow};
+use crate::postalmate::quick_dropoff::{
+    hide_quick_dropoff, update_quick_dropoff, QuickDropOffWindow, QUICK_BTN_HEIGHT,
+    QUICK_BTN_WIDTH,
+};
+use crate::postalmate::settings_btn::{
+    hide_settings_btn, update_settings_btn, SettingsButtonWindow, SETTINGS_BTN_HEIGHT,
+    SETTINGS_BTN_WIDTH,
+};
+use crate::postalmate::tray::{TrayAction, TrayIcon, TrayMenuState};
 use crate::postalmate::{
     is_streaming_qr_prefix, PostalMateCommand, PostalMateEvent, PostalMateStatus,
 };
 
-const POLL_TIMER_ID: usize = 0x5152_4842; // "QRHB"
+const POLL_TIMER_ID: usize = 0x5050_524F; // "PPRO"
+const APP_WINDOW_TITLE: &str = "Postal Pro";
+
+fn log_path() -> Option<std::path::PathBuf> {
+    crate::config::config_dir().map(|dir| dir.join("postalpro.log"))
+}
 
 fn log_pm(msg: &str) {
-    if let Some(dir) = crate::config::config_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("postalmate.log");
+    if let Some(path) = log_path() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -53,10 +70,18 @@ struct WorkerState {
     config: PostalMateConfig,
     bridge: PostalMateBridge,
     hud: Option<HudWindow>,
-    qrhub_hwnd: isize,
+    quick_dropoff: Option<QuickDropOffWindow>,
+    settings_btn: Option<SettingsButtonWindow>,
+    tray: Option<TrayIcon>,
+    app_hwnd: isize,
+    main_window_should_be_visible: bool,
+    qr_hub_open: bool,
+    qr_hub_grace_until: Option<Instant>,
+    last_qr_hub_inject_at: Option<Instant>,
     evt_tx: Sender<PostalMateEvent>,
     wake_ui: Option<Arc<dyn Fn() + Send + Sync>>,
     last_status: PostalMateStatus,
+    last_pm_pid: u32,
     hud_message: Option<(String, Instant)>,
     /// Live shadow buffer of characters typed into `TrackingEdit` so we can detect an
     /// unambiguous return QR prefix (`AFNLF`, `UNPK-`, `HR|`) within 3-5 chars and swallow
@@ -65,7 +90,6 @@ struct WorkerState {
     qr_shadow_last_key: Option<Instant>,
     capturing_qr_stream: bool,
     kb_hook: HHOOK,
-    mouse_hook: HHOOK,
     dlg_hook: HWINEVENTHOOK,
     show_hook: HWINEVENTHOOK,
 }
@@ -82,17 +106,60 @@ impl WorkerState {
         self.hud_message = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
     }
 
-    fn summon_qr_hub(&mut self) {
-        if self.qrhub_hwnd == 0 {
-            if let Some(found) = find_window_by_title("QR Hub") {
-                self.qrhub_hwnd = found.0 as isize;
-            }
+    fn resolve_app_hwnd(&mut self) -> HWND {
+        if self.app_hwnd != 0 && unsafe { IsWindow(hwnd(self.app_hwnd)).as_bool() } {
+            return hwnd(self.app_hwnd);
         }
-        if self.qrhub_hwnd != 0 {
-            bring_window_to_front(hwnd(self.qrhub_hwnd));
+        self.app_hwnd = 0;
+        if let Some(found) = find_window_by_title(APP_WINDOW_TITLE) {
+            self.app_hwnd = found.0 as isize;
+            return found;
         }
-        self.emit(PostalMateEvent::SummonQrHub);
-        self.set_hud_msg("QR Hub opened (F3)");
+        HWND(std::ptr::null_mut())
+    }
+
+    fn summon_main_window(&mut self, event: PostalMateEvent, hud_msg: Option<&str>) {
+        self.main_window_should_be_visible = true;
+        let is_qr_hub = matches!(event, PostalMateEvent::SummonQrHub);
+        self.qr_hub_open = is_qr_hub;
+        if is_qr_hub {
+            self.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(400));
+        }
+        // Emit the event BEFORE ShowWindow wakes the UI thread so the UI never processes
+        // a stale HideWindow ahead of the new Summon event.
+        self.emit(event);
+        let app = self.resolve_app_hwnd();
+        if !app.0.is_null() {
+            show_window_and_focus(app);
+        }
+        if let Some(m) = hud_msg {
+            self.set_hud_msg(m);
+        }
+    }
+
+    fn hide_main_window(&mut self) {
+        self.main_window_should_be_visible = false;
+        self.qr_hub_open = false;
+        self.qr_hub_grace_until = None;
+        self.last_qr_hub_inject_at = None;
+        let app = self.resolve_app_hwnd();
+        if !app.0.is_null() {
+            hide_window(app);
+        }
+    }
+
+    /// Returns the QR Hub window HWND to restore to the foreground after dismissing a
+    /// UPS Drop-Off warning if QR Hub is currently open (or just injected a QR code).
+    fn qr_hub_restore_hwnd(&mut self) -> HWND {
+        let active_qr_hub = self.qr_hub_open
+            || self
+                .last_qr_hub_inject_at
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(15));
+        if active_qr_hub {
+            self.resolve_app_hwnd()
+        } else {
+            HWND(std::ptr::null_mut())
+        }
     }
 
     fn reset_qr_shadow(&mut self) {
@@ -101,17 +168,13 @@ impl WorkerState {
         self.capturing_qr_stream = false;
     }
 
-    fn is_qrhub_foreground(&mut self) -> bool {
-        if self.qrhub_hwnd == 0 {
-            if let Some(found) = find_window_by_title("QR Hub") {
-                self.qrhub_hwnd = found.0 as isize;
-            }
-        }
-        if self.qrhub_hwnd == 0 {
+    fn is_app_foreground(&mut self) -> bool {
+        let app = self.resolve_app_hwnd();
+        if app.0.is_null() || unsafe { !IsWindowVisible(app).as_bool() } {
             return false;
         }
-        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-        fg.0 as isize == self.qrhub_hwnd
+        let fg = unsafe { GetForegroundWindow() };
+        fg == app
     }
 
     fn return_to_postalmate(&mut self) -> bool {
@@ -125,7 +188,11 @@ impl WorkerState {
             self.set_hud_msg("Returned to PostalMate (F3)");
             return true;
         }
-        if c.main_ship_window != 0 {
+        if c.active_ship_window != 0 && c.is_shipping_screen_open() {
+            bring_window_to_front(hwnd(c.active_ship_window));
+            return true;
+        }
+        if c.main_ship_window != 0 && c.is_main_ship_visible {
             bring_window_to_front(hwnd(c.main_ship_window));
             return true;
         }
@@ -137,6 +204,63 @@ impl WorkerState {
             .as_ref()
             .map(HudWindow::hwnd)
             .unwrap_or(HWND(std::ptr::null_mut()))
+    }
+
+    fn quick_hwnd(&self) -> HWND {
+        self.quick_dropoff
+            .as_ref()
+            .map(QuickDropOffWindow::hwnd)
+            .unwrap_or(HWND(std::ptr::null_mut()))
+    }
+
+    fn settings_btn_hwnd(&self) -> HWND {
+        self.settings_btn
+            .as_ref()
+            .map(SettingsButtonWindow::hwnd)
+            .unwrap_or(HWND(std::ptr::null_mut()))
+    }
+
+    fn reinstall_hooks(&mut self, reason: &str) {
+        unsafe {
+            if !self.kb_hook.0.is_null() {
+                let _ = UnhookWindowsHookEx(self.kb_hook);
+                self.kb_hook = HHOOK::default();
+            }
+            if !self.dlg_hook.0.is_null() {
+                let _ = UnhookWinEvent(self.dlg_hook);
+                self.dlg_hook = HWINEVENTHOOK::default();
+            }
+            if !self.show_hook.0.is_null() {
+                let _ = UnhookWinEvent(self.show_hook);
+                self.show_hook = HWINEVENTHOOK::default();
+            }
+
+            let hmod = GetModuleHandleW(None).unwrap_or_default();
+            self.kb_hook =
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0).unwrap_or_default();
+            self.dlg_hook = SetWinEventHook(
+                EVENT_SYSTEM_DIALOGSTART,
+                EVENT_SYSTEM_DIALOGSTART,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            self.show_hook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+        }
+        log_pm(&format!(
+            "hooks reinstalled ({reason}): kb=0x{:X} dlg=0x{:X} show=0x{:X}",
+            self.kb_hook.0 as usize, self.dlg_hook.0 as usize, self.show_hook.0 as usize
+        ));
     }
 }
 
@@ -151,13 +275,14 @@ pub fn run(
     wake_ui: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let hud = HudWindow::create();
+    let quick_dropoff = QuickDropOffWindow::create();
+    let settings_btn = SettingsButtonWindow::create();
+    let tray = TrayIcon::create();
     let hmod = unsafe { GetModuleHandleW(None).unwrap_or_default() };
 
+    // NOTE: WH_MOUSE_LL was intentionally removed (1-click carrier dropdown disabled).
     let kb_hook = unsafe {
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook_proc), hmod, 0).unwrap_or_default()
-    };
-    let mouse_hook = unsafe {
-        SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), hmod, 0).unwrap_or_default()
     };
     let dlg_hook = unsafe {
         SetWinEventHook(
@@ -186,16 +311,23 @@ pub fn run(
         config: initial_config,
         bridge: PostalMateBridge::new(),
         hud,
-        qrhub_hwnd: 0,
+        quick_dropoff,
+        settings_btn,
+        tray,
+        app_hwnd: 0,
+        main_window_should_be_visible: false,
+        qr_hub_open: false,
+        qr_hub_grace_until: None,
+        last_qr_hub_inject_at: None,
         evt_tx,
         wake_ui,
         last_status: PostalMateStatus::default(),
+        last_pm_pid: 0,
         hud_message: None,
         qr_shadow_buf: String::new(),
         qr_shadow_last_key: None,
         capturing_qr_stream: false,
         kb_hook,
-        mouse_hook,
         dlg_hook,
         show_hook,
     };
@@ -206,17 +338,16 @@ pub fn run(
 
     let timer = unsafe { SetTimer(HWND(std::ptr::null_mut()), POLL_TIMER_ID, 75, None) };
     log_pm(&format!(
-        "worker started: timer={timer} kb=0x{:X} mouse=0x{:X} dlg=0x{:X} show=0x{:X}",
-        kb_hook.0 as usize, mouse_hook.0 as usize, dlg_hook.0 as usize, show_hook.0 as usize
+        "worker started: timer={timer} kb=0x{:X} dlg=0x{:X} show=0x{:X}",
+        kb_hook.0 as usize, dlg_hook.0 as usize, show_hook.0 as usize
     ));
 
-    // Run an immediate initial tick so PostalMate PID & Drop-Off controls are discovered at t=0.
+    // Immediate initial tick so PostalMate PID & Drop-Off controls are discovered at t=0.
     let _ = process_tick(&cmd_rx);
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() } {
-        // NOTE: When hWnd is NULL, Win32 SetTimer ignores nIDEvent and generates a new timer ID
-        // returned in `timer`. Always match against `timer`, never POLL_TIMER_ID!
+        // When hWnd is NULL, Win32 SetTimer ignores nIDEvent and returns its own timer ID.
         if msg.message == WM_TIMER && msg.wParam.0 == timer {
             let should_quit = process_tick(&cmd_rx);
             if should_quit {
@@ -243,9 +374,6 @@ pub fn run(
                 if !st.kb_hook.0.is_null() {
                     let _ = UnhookWindowsHookEx(st.kb_hook);
                 }
-                if !st.mouse_hook.0.is_null() {
-                    let _ = UnhookWindowsHookEx(st.mouse_hook);
-                }
                 if !st.dlg_hook.0.is_null() {
                     let _ = UnhookWinEvent(st.dlg_hook);
                 }
@@ -263,9 +391,21 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         Hide,
         Update(i32, i32, i32, i32, HudState),
     }
+    enum QuickOp {
+        None,
+        Hide,
+        Update(i32, i32),
+    }
+    enum SettingsBtnOp {
+        None,
+        Hide,
+        Update(i32, i32, i32, i32),
+    }
 
     let mut should_quit = false;
     let mut hud_op = HudOp::None;
+    let mut quick_op = QuickOp::None;
+    let mut settings_btn_op = SettingsBtnOp::None;
 
     WORKER.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -275,26 +415,51 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             return;
         };
 
-        // 1. Drain commands from QR Hub UI
+        // 1. Drain commands from Postal Pro UI
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 PostalMateCommand::UpdateConfig(cfg) => {
                     st.config = cfg;
                 }
-                PostalMateCommand::RegisterQrHubWindow(raw) => {
-                    st.qrhub_hwnd = raw;
+                PostalMateCommand::RegisterMainWindow(raw) => {
+                    st.app_hwnd = raw;
                 }
                 PostalMateCommand::InjectTracking {
                     text,
-                    return_focus_to_postalmate,
+                    set_carrier_ups,
+                    stay_in_qr_hub,
                 } => {
                     if !st.config.enabled || !st.config.auto_inject_dropoff {
                         continue;
                     }
-                    match st.bridge.inject_tracking(&text, return_focus_to_postalmate) {
+                    if stay_in_qr_hub {
+                        st.qr_hub_open = true;
+                        st.last_qr_hub_inject_at = Some(Instant::now());
+                        // Grace period covers UPS dropdown + Confirm + immediate OnlineError.
+                        st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(600));
+                    }
+                    let app_hwnd = st.resolve_app_hwnd();
+                    let cfg_clone = st.config.clone();
+                    match st.bridge.inject_tracking(
+                        &text,
+                        set_carrier_ups,
+                        stay_in_qr_hub,
+                        app_hwnd,
+                        &cfg_clone,
+                    ) {
                         Ok(msg) => {
-                            log_pm("inject_tracking: ok");
-                            st.set_hud_msg(format!("Injected {text} -> OK"));
+                            if stay_in_qr_hub {
+                                st.qr_hub_grace_until =
+                                    Some(Instant::now() + Duration::from_millis(450));
+                            }
+                            log_pm(&format!(
+                                "inject_tracking: ok set_carrier_ups={set_carrier_ups} stay_in_qr_hub={stay_in_qr_hub}"
+                            ));
+                            st.set_hud_msg(if set_carrier_ups && cfg_clone.auto_set_ups_carrier {
+                                format!("Injected {text} -> UPS")
+                            } else {
+                                format!("Injected {text} -> OK")
+                            });
                             st.emit(PostalMateEvent::InjectionResult {
                                 text,
                                 injected: true,
@@ -312,7 +477,33 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     }
                 }
                 PostalMateCommand::SummonPostalMateDropOff => {
-                    let _ = st.bridge.open_dropoff_from_main();
+                    let _ = st.bridge.open_dropoff();
+                }
+                PostalMateCommand::DismissQrHubToDropOff => {
+                    st.hide_main_window();
+                    let _ = st.return_to_postalmate();
+                }
+                PostalMateCommand::HideMainWindow => {
+                    st.hide_main_window();
+                }
+                PostalMateCommand::ShowMainWindow => {
+                    st.main_window_should_be_visible = true;
+                    st.qr_hub_open = true;
+                    st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(500));
+                    let app = st.resolve_app_hwnd();
+                    if !app.0.is_null() {
+                        show_window_and_focus(app);
+                    }
+                }
+                PostalMateCommand::NotifyUpdateAvailable { version } => {
+                    if let Some(tray) = &st.tray {
+                        tray.show_balloon(
+                            "Postal Pro Update Available",
+                            &format!(
+                                "Version v{version} is ready. Click the Postal Pro tray icon to update."
+                            ),
+                        );
+                    }
                 }
                 PostalMateCommand::Shutdown => {
                     should_quit = true;
@@ -321,13 +512,123 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             }
         }
 
+        // 1b. Enforce hidden-in-tray state if eframe/winit tries to unhide the window after
+        //     its initial GL frame when neither Settings nor QR Hub has been summoned.
+        if !st.main_window_should_be_visible {
+            let app = st.resolve_app_hwnd();
+            if !app.0.is_null() && unsafe { IsWindowVisible(app).as_bool() } {
+                hide_window(app);
+            }
+        }
+
+        // 2. Process any system tray icon clicks / context menu commands
+        let tray_actions = st
+            .tray
+            .as_ref()
+            .map(TrayIcon::take_actions)
+            .unwrap_or_default();
+        for action in tray_actions {
+            match action {
+                TrayAction::OpenSettings => {
+                    st.summon_main_window(PostalMateEvent::OpenSettings, None);
+                }
+                TrayAction::CheckUpdates => {
+                    st.summon_main_window(PostalMateEvent::CheckForUpdates, None);
+                }
+                TrayAction::ToggleEnabled => {
+                    st.config.enabled = !st.config.enabled;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
+                TrayAction::ToggleHud => {
+                    st.config.show_dropoff_hud = !st.config.show_dropoff_hud;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
+                TrayAction::ToggleQuickDropOff => {
+                    st.config.show_quick_dropoff_button = !st.config.show_quick_dropoff_button;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
+                TrayAction::ToggleSkipEmail => {
+                    st.config.auto_skip_email_receipt = !st.config.auto_skip_email_receipt;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
+                TrayAction::ResetOverlayPositions => {
+                    st.config.hud_offset_x = 0;
+                    st.config.hud_offset_y = 0;
+                    st.config.quick_dropoff_offset_x = 0;
+                    st.config.quick_dropoff_offset_y = 0;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
+                TrayAction::OpenLog => {
+                    if let Some(path) = log_path() {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if !path.exists() {
+                            let _ = std::fs::write(&path, "");
+                        }
+                        let _ = std::process::Command::new("notepad.exe").arg(&path).spawn();
+                    }
+                }
+                TrayAction::Exit => {
+                    st.emit(PostalMateEvent::ExitRequested);
+                    let app = st.resolve_app_hwnd();
+                    if !app.0.is_null() {
+                        unsafe {
+                            let _ = PostMessageW(app, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+            }
+        }
+
         if !st.config.enabled {
             hud_op = HudOp::Hide;
+            quick_op = QuickOp::Hide;
+            settings_btn_op = SettingsBtnOp::Hide;
+            if let Some(tray) = &st.tray {
+                tray.update_state(
+                    TrayMenuState {
+                        status_line: "Postal Pro \u{2014} PostalMate Integration Paused".to_string(),
+                        enabled: false,
+                        show_dropoff_hud: st.config.show_dropoff_hud,
+                        show_quick_dropoff: st.config.show_quick_dropoff_button,
+                        auto_skip_email: st.config.auto_skip_email_receipt,
+                    },
+                    "Postal Pro \u{2014} Paused (click to open)",
+                );
+            }
             return;
         }
 
-        // 2. Refresh live PostalMate window & controls
+        // 3. Refresh live PostalMate window & controls (timeout-safe, multi-PID aware)
         let c = st.bridge.refresh();
+
+        // Detect PostalMate close/reopen PID transitions and automatically heal hooks + state!
+        if c.process_id != st.last_pm_pid {
+            let prev = st.last_pm_pid;
+            st.last_pm_pid = c.process_id;
+            st.reset_qr_shadow();
+            if c.process_id == 0 {
+                log_pm(&format!("PostalMate closed (prev pid={prev})"));
+                st.bridge.reset_for_restart();
+            } else {
+                log_pm(&format!(
+                    "PostalMate detected (pid={} prev={prev})",
+                    c.process_id
+                ));
+                if prev != 0 {
+                    st.reinstall_hooks("postalmate-restarted");
+                } else {
+                    // PostalMate was closed and just re-opened (or started after Postal Pro)
+                    st.reinstall_hooks("postalmate-opened");
+                }
+            }
+        }
+
+        // If keyboard hook failed to install initially, retry cleanly.
+        if st.kb_hook.0.is_null() {
+            st.reinstall_hooks("hook-missing");
+        }
 
         // Auto-expire stale QR shadow/capture buffer after 1.5s of inactivity
         if let Some(last) = st.qr_shadow_last_key {
@@ -336,12 +637,43 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             }
         }
 
-        // 3. Handle Receipt Options auto-skip safety net
+        // 4. Handle Receipt Options auto-skip, UPS Access Point error auto-dismiss & Ship-To filter
         if let Some(msg) = st.bridge.check_and_handle_receipt_options(&st.config) {
             st.set_hud_msg(msg);
         }
+        let restore_hwnd = st.qr_hub_restore_hwnd();
+        if let Some(msg) = st
+            .bridge
+            .check_and_handle_ups_ap_error(&st.config, restore_hwnd)
+        {
+            if st.qr_hub_open {
+                st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(1200));
+            }
+            log_pm(&msg);
+        }
+        if let Some(log_msg) = st.bridge.check_and_handle_ship_to_filter(&st.config) {
+            log_pm(log_msg);
+        }
 
-        // 4. Process any HUD button clicks or drag deltas
+        // 4b. Ephemeral QR Hub click-off auto-close: whenever QR Hub is open and loses
+        //     foreground focus (and PostalMate does NOT have a modal over Drop-Off that we
+        //     are dismissing), close QR Hub immediately so it can never be left open.
+        if st.qr_hub_open {
+            let in_grace = st
+                .qr_hub_grace_until
+                .is_some_and(|until| Instant::now() < until);
+            if !in_grace {
+                let app = st.resolve_app_hwnd();
+                let fg = unsafe { GetForegroundWindow() };
+                let modal_pending = st.bridge.has_open_modal_over_dropoff();
+                if !app.0.is_null() && fg != app && !modal_pending {
+                    st.hide_main_window();
+                    st.emit(PostalMateEvent::HideWindow);
+                }
+            }
+        }
+
+        // 5. Process any Drop-Off HUD button clicks or drag deltas
         let (hud_actions, drag_delta) = st
             .hud
             .as_ref()
@@ -356,17 +688,14 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
 
         for action in hud_actions {
             match action {
-                HudAction::RecordPrint => {
-                    if let Some(m) = st.bridge.trigger_record(false) {
-                        st.set_hud_msg(m);
-                    }
-                }
                 HudAction::RecordEmail => {
                     if let Some(m) = st.bridge.trigger_record(true) {
                         st.set_hud_msg(m);
                     }
                 }
-                HudAction::SummonQrHub => st.summon_qr_hub(),
+                HudAction::SummonQrHub => {
+                    st.summon_main_window(PostalMateEvent::SummonQrHub, Some("Postal Pro opened (F3)"));
+                }
                 HudAction::PmQr => {
                     if let Some(m) = st.bridge.trigger_pm_qr() {
                         st.set_hud_msg(m);
@@ -388,7 +717,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     }
                 }
                 HudAction::CarrierMenu => {
-                    if let Some(m) = st.bridge.trigger_carrier_dropdown(false, 0, 0, &st.config) {
+                    if let Some(m) = st.bridge.trigger_carrier_dropdown(&st.config) {
                         st.set_hud_msg(m);
                     }
                 }
@@ -402,46 +731,136 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     });
                     st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
                 }
-                HudAction::ToggleDropdownFix => {
-                    st.config.fix_carrier_dropdown = !st.config.fix_carrier_dropdown;
-                    let on = st.config.fix_carrier_dropdown;
-                    st.set_hud_msg(if on {
-                        "1-click carrier dropdown: ON"
-                    } else {
-                        "1-click carrier dropdown: OFF"
-                    });
-                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
-                }
             }
         }
 
-        // 5. Emit connection status updates when changed
+        // 6. Process mid-shipment Quick Drop-Off button clicks / drags
+        let (quick_clicked, quick_drag) = st
+            .quick_dropoff
+            .as_ref()
+            .map(QuickDropOffWindow::take_events)
+            .unwrap_or_default();
+        if quick_drag.0 != 0 || quick_drag.1 != 0 {
+            st.config.quick_dropoff_offset_x += quick_drag.0;
+            st.config.quick_dropoff_offset_y += quick_drag.1;
+            st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+        }
+        if quick_clicked {
+            let _ = st.bridge.open_dropoff();
+        }
+
+        // 6b. Process "Postal Pro Settings" button click on Other Activities tab
+        if st
+            .settings_btn
+            .as_ref()
+            .is_some_and(SettingsButtonWindow::take_clicked)
+        {
+            st.summon_main_window(PostalMateEvent::OpenPostalMateSettings, None);
+        }
+
+        // 7. Emit connection status updates & update tray status/tooltip
         let cur_status = PostalMateStatus {
             postalmate_running: c.process_id != 0,
             dropoff_open: c.is_dropoff_open(),
+            mid_shipment_ready: c.can_open_dropoff_mid_shipment(),
             last_message: st.hud_message.as_ref().map(|(m, _)| m.clone()),
         };
         if cur_status.postalmate_running != st.last_status.postalmate_running
             || cur_status.dropoff_open != st.last_status.dropoff_open
+            || cur_status.mid_shipment_ready != st.last_status.mid_shipment_ready
         {
             log_pm(&format!(
-                "status: running={} dropoff_open={} pid={}",
-                cur_status.postalmate_running, cur_status.dropoff_open, c.process_id
+                "status: running={} dropoff_open={} mid_ship={} pid={}",
+                cur_status.postalmate_running,
+                cur_status.dropoff_open,
+                cur_status.mid_shipment_ready,
+                c.process_id
             ));
             st.last_status = cur_status.clone();
-            st.emit(PostalMateEvent::Status(cur_status));
+            st.emit(PostalMateEvent::Status(cur_status.clone()));
         }
 
-        // 6. Compute HUD placement / visibility (actual SetWindowPos/ShowWindow runs AFTER dropping WORKER borrow!)
+        if let Some(tray) = &st.tray {
+            let (status_line, tip) = if !cur_status.postalmate_running {
+                (
+                    "Postal Pro \u{2014} Waiting for PostalMate (PM_Win)...".to_string(),
+                    "Postal Pro \u{2014} Waiting for PostalMate...",
+                )
+            } else if cur_status.dropoff_open {
+                (
+                    "Postal Pro \u{2014} Active on Drop-Off Screen".to_string(),
+                    "Postal Pro \u{2014} Drop-Off Active (F3 for QR Hub)",
+                )
+            } else if cur_status.mid_shipment_ready {
+                (
+                    "Postal Pro \u{2014} Mid-Shipment (Ctrl+Shift+D opens Drop-Off)".to_string(),
+                    "Postal Pro \u{2014} Mid-Shipment (Ctrl+Shift+D for Drop-Off)",
+                )
+            } else {
+                (
+                    "Postal Pro \u{2014} Connected (F3 for QR Hub)".to_string(),
+                    "Postal Pro \u{2014} Connected (F3 for QR Hub)",
+                )
+            };
+            tray.update_state(
+                TrayMenuState {
+                    status_line,
+                    enabled: st.config.enabled,
+                    show_dropoff_hud: st.config.show_dropoff_hud,
+                    show_quick_dropoff: st.config.show_quick_dropoff_button,
+                    auto_skip_email: st.config.auto_skip_email_receipt,
+                },
+                tip,
+            );
+        }
+
+        // 8. Compute HUD, Quick Drop-Off & Other Activities Settings Button placement
+        //    (SetWindowPos/ShowWindow runs AFTER dropping WORKER borrow!)
         let hud_hwnd = st.hud_hwnd();
-        let should_show = st.config.show_dropoff_hud
+        let quick_hwnd = st.quick_hwnd();
+        let settings_btn_hwnd = st.settings_btn_hwnd();
+        let pm_foreground =
+            st.bridge
+                .is_postalmate_foreground(hud_hwnd, quick_hwnd, settings_btn_hwnd);
+
+        let should_show_settings_btn = st.config.show_other_activities_settings_button
+            && c.is_main_ship_visible
+            && !c.is_dropoff_open()
+            && c.main_other_activities_tab != 0
+            && unsafe { !IsIconic(hwnd(c.main_ship_window)).as_bool() }
+            && !st.bridge.has_open_modal_over_main_ship()
+            && pm_foreground;
+
+        if st.settings_btn.is_some() {
+            if !should_show_settings_btn {
+                settings_btn_op = SettingsBtnOp::Hide;
+            } else if let Some((sx, sy, sw, sh)) = compute_other_activities_settings_bounds(&c) {
+                settings_btn_op = SettingsBtnOp::Update(sx, sy, sw, sh);
+            }
+        }
+
+        let should_show_quick = st.config.show_quick_dropoff_button
+            && c.can_open_dropoff_mid_shipment()
+            && unsafe { !IsIconic(hwnd(c.active_ship_window)).as_bool() }
+            && !st.bridge.has_open_modal_over_shipping_screen()
+            && pm_foreground;
+
+        if st.quick_dropoff.is_some() {
+            if !should_show_quick {
+                quick_op = QuickOp::Hide;
+            } else if let Some((qx, qy)) = compute_quick_dropoff_pos(&c, &st.config) {
+                quick_op = QuickOp::Update(qx, qy);
+            }
+        }
+
+        let should_show_hud = st.config.show_dropoff_hud
             && c.is_dropoff_open()
             && unsafe { !IsIconic(hwnd(c.dropoff_window)).as_bool() }
             && !st.bridge.has_open_modal_over_dropoff()
-            && st.bridge.is_postalmate_foreground(hud_hwnd);
+            && pm_foreground;
 
         if st.hud.is_some() {
-            if !should_show {
+            if !should_show_hud {
                 hud_op = HudOp::Hide;
             } else if let Some(drop_rect) = get_window_rect(hwnd(c.dropoff_window)) {
                 let (x, y, w, h) = compute_hud_bounds(&c, drop_rect, &st.config);
@@ -468,7 +887,6 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                         delete_enabled: c.is_delete_enabled(),
                         no_receipts: c.is_no_receipts_checked(),
                         skip_email: st.config.auto_skip_email_receipt,
-                        dropdown_fix: st.config.fix_carrier_dropdown,
                         status_text,
                         status_highlight,
                     },
@@ -477,18 +895,82 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         }
     });
 
-    // Apply HUD Win32 show/move strictly AFTER dropping WORKER borrow!
+    // Apply Win32 show/move strictly AFTER dropping WORKER borrow!
     match hud_op {
         HudOp::None => {}
         HudOp::Hide => crate::postalmate::hud::hide_hud(),
         HudOp::Update(x, y, w, h, state) => crate::postalmate::hud::update_hud(x, y, w, h, state),
     }
+    match quick_op {
+        QuickOp::None => {}
+        QuickOp::Hide => hide_quick_dropoff(),
+        QuickOp::Update(qx, qy) => update_quick_dropoff(qx, qy),
+    }
+    match settings_btn_op {
+        SettingsBtnOp::None => {}
+        SettingsBtnOp::Hide => hide_settings_btn(),
+        SettingsBtnOp::Update(sx, sy, sw, sh) => update_settings_btn(sx, sy, sw, sh),
+    }
 
     should_quit
 }
 
+fn compute_other_activities_settings_bounds(c: &DropOffControls) -> Option<(i32, i32, i32, i32)> {
+    let tab_rect = get_window_rect(hwnd(c.main_other_activities_tab))?;
+    let footer_top = if c.main_ship_footer_panel != 0 {
+        get_window_rect(hwnd(c.main_ship_footer_panel))
+            .map(|r| r.top)
+            .unwrap_or(tab_rect.bottom + 140)
+    } else {
+        tab_rect.bottom + 140
+    };
+
+    let avail_h = footer_top - tab_rect.bottom;
+    if avail_h < 56 {
+        return None;
+    }
+
+    let w = SETTINGS_BTN_WIDTH.min((tab_rect.right - tab_rect.left).max(220));
+    let h = SETTINGS_BTN_HEIGHT.min((avail_h - 18).max(52));
+    // Align left edge cleanly with the 5 existing buttons on Other Activities (tab_rect.left + 2)
+    // and vertically center in the white space between the 5 buttons and the bottom footer bar.
+    let x = tab_rect.left + 2;
+    let y = tab_rect.bottom + (avail_h - h) / 2;
+    Some((x, y, w, h))
+}
+
+fn compute_quick_dropoff_pos(c: &DropOffControls, cfg: &PostalMateConfig) -> Option<(i32, i32)> {
+    let form_rect = get_window_rect(hwnd(c.active_ship_window))?;
+    if c.active_ship_content_panel != 0 {
+        if let Some(content_rect) = get_window_rect(hwnd(c.active_ship_content_panel)) {
+            let left_margin = content_rect.left - form_rect.left;
+            let right_margin = form_rect.right - content_rect.right;
+
+            if left_margin >= QUICK_BTN_WIDTH + 10 {
+                let x = form_rect.left + (left_margin - QUICK_BTN_WIDTH) / 2
+                    + cfg.quick_dropoff_offset_x;
+                let y = content_rect.top + 18 + cfg.quick_dropoff_offset_y;
+                return Some((x, y));
+            } else if right_margin >= QUICK_BTN_WIDTH + 10 {
+                let x = content_rect.right + (right_margin - QUICK_BTN_WIDTH) / 2
+                    + cfg.quick_dropoff_offset_x;
+                let y = content_rect.top + 18 + cfg.quick_dropoff_offset_y;
+                return Some((x, y));
+            } else {
+                let x = form_rect.left + 18 + cfg.quick_dropoff_offset_x;
+                let y = form_rect.bottom - QUICK_BTN_HEIGHT - 18 + cfg.quick_dropoff_offset_y;
+                return Some((x, y));
+            }
+        }
+    }
+    Some((
+        form_rect.left + 12 + cfg.quick_dropoff_offset_x,
+        form_rect.top + 88 + cfg.quick_dropoff_offset_y,
+    ))
+}
+
 fn compute_hud_bounds(
-    c: &crate::postalmate::bridge::DropOffControls,
+    c: &DropOffControls,
     drop_rect: windows::Win32::Foundation::RECT,
     cfg: &PostalMateConfig,
 ) -> (i32, i32, i32, i32) {
@@ -545,6 +1027,16 @@ unsafe extern "system" fn win_event_proc(
             if let Some(msg) = st.bridge.check_and_handle_receipt_options(&st.config) {
                 st.set_hud_msg(msg);
             }
+            let restore_hwnd = st.qr_hub_restore_hwnd();
+            if let Some(msg) = st
+                .bridge
+                .check_and_handle_ups_ap_error(&st.config, restore_hwnd)
+            {
+                if st.qr_hub_open {
+                    st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(1200));
+                }
+                log_pm(&msg);
+            }
         }
     });
 }
@@ -566,6 +1058,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
     let msg = wparam.0 as u32;
     if code >= 0 && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP) {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+
         if kb.dwExtraInfo == SYNTHETIC_TAG {
             return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
         }
@@ -602,14 +1095,21 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
             let shift = is_key_down(VK_SHIFT.0);
             let alt = is_key_down(VK_MENU.0);
 
-            // Re-pressing F3 while QR Hub is focused returns straight back to PostalMate!
-            if !ctrl && !shift && !alt && vk == VK_F3.0 && st.is_qrhub_foreground() {
+            // Re-pressing F3 while QR Hub is focused hides QR Hub and returns to PostalMate!
+            if !ctrl && !shift && !alt && vk == VK_F3.0 && st.is_app_foreground() {
                 st.reset_qr_shadow();
+                st.hide_main_window();
+                st.emit(PostalMateEvent::HideWindow);
                 return st.return_to_postalmate();
             }
 
             let hud_hwnd = st.hud_hwnd();
-            if !st.bridge.is_postalmate_foreground(hud_hwnd) {
+            let quick_hwnd = st.quick_hwnd();
+            let settings_btn_hwnd = st.settings_btn_hwnd();
+            if !st
+                .bridge
+                .is_postalmate_foreground(hud_hwnd, quick_hwnd, settings_btn_hwnd)
+            {
                 st.reset_qr_shadow();
                 return false;
             }
@@ -647,14 +1147,17 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                 return true;
             }
 
-            // F3 anywhere in PostalMate -> Summon QR Hub window cleanly!
-            if !ctrl && !shift && !alt && vk == VK_F3.0 {
-                st.reset_qr_shadow();
-                st.summon_qr_hub();
-                return true;
-            }
-
             if st.bridge.current.is_dropoff_open() {
+                // F3 ONLY summons QR Hub when on PostalMate's Drop-Off screen!
+                if !ctrl && !shift && !alt && vk == VK_F3.0 {
+                    st.reset_qr_shadow();
+                    st.summon_main_window(
+                        PostalMateEvent::SummonQrHub,
+                        Some("QR Hub opened (F3)"),
+                    );
+                    return true;
+                }
+
                 if !st.bridge.has_open_modal_over_dropoff() {
                     // Shadow printable keystrokes in TrackingEdit to detect unambiguous QR prefixes
                     // (AFNLF / UNPK- / HR|) at char 3-5 BEFORE PostalMate's 70-char limit!
@@ -692,7 +1195,6 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                                     "streaming QR capture armed on prefix len={}",
                                     st.qr_shadow_buf.len()
                                 ));
-                                // Swallow this triggering char (and all remaining chars until Enter)
                                 return true;
                             }
                         }
@@ -750,8 +1252,7 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
 
                     // F4 -> Open Carrier dropdown on active row
                     if !ctrl && !shift && !alt && vk == VK_F4.0 {
-                        if let Some(m) = st.bridge.trigger_carrier_dropdown(false, 0, 0, &st.config)
-                        {
+                        if let Some(m) = st.bridge.trigger_carrier_dropdown(&st.config) {
                             st.set_hud_msg(m);
                         }
                         return true;
@@ -768,9 +1269,9 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             } else {
-                // On PostalMate main screen: Ctrl+Shift+D opens Drop-Off directly
+                // On PostalMate main screen OR mid-shipment: Ctrl+Shift+D opens Drop-Off directly
                 if ctrl && shift && !alt && vk == VK_D.0 {
-                    let _ = st.bridge.open_dropoff_from_main();
+                    let _ = st.bridge.open_dropoff();
                     return true;
                 }
             }
@@ -783,40 +1284,5 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
         }
     }
 
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
-}
-
-unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && wparam.0 as u32 == WM_LBUTTONUP {
-        let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        if ms.dwExtraInfo != SYNTHETIC_TAG {
-            WORKER.with(|cell| {
-                let Ok(mut borrow) = cell.try_borrow_mut() else {
-                    return;
-                };
-                let Some(st) = borrow.as_mut() else {
-                    return;
-                };
-                if !st.config.enabled || !st.config.fix_carrier_dropdown {
-                    return;
-                }
-                let hud_hwnd = st.hud_hwnd();
-                if st.bridge.is_postalmate_foreground(hud_hwnd)
-                    && st
-                        .bridge
-                        .is_point_in_carrier_zone(ms.pt.x, ms.pt.y, &st.config)
-                {
-                    if let Some(m) = st.bridge.trigger_carrier_dropdown(
-                        true,
-                        ms.pt.x,
-                        ms.pt.y,
-                        &st.config,
-                    ) {
-                        st.set_hud_msg(m);
-                    }
-                }
-            });
-        }
-    }
     CallNextHookEx(HHOOK::default(), code, wparam, lparam)
 }

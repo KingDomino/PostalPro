@@ -1,5 +1,6 @@
-//! Persistent application configuration stored in `%APPDATA%\QR Hub\config.json`
-//! (with automatic read fallback to legacy `%APPDATA%\PostalAnnexQRScanner\config.json`).
+//! Persistent application configuration stored in `%APPDATA%\PostalPro\config.json`
+//! (with automatic read fallback to legacy `%APPDATA%\QR Hub\config.json` and
+//! `%APPDATA%\PostalAnnexQRScanner\config.json`).
 
 use std::fs;
 use std::io::Write;
@@ -9,9 +10,12 @@ use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
 /// Default GitHub repository used for architecture-aware auto-updates.
-pub const DEFAULT_GITHUB_REPO: &str = "KingDomino/Postal-Annex-QR-Hub";
+pub const DEFAULT_GITHUB_REPO: &str = "KingDomino/PostalPro";
 
-const CONFIG_DIR_NAME: &str = "QR Hub";
+const LEGACY_QR_HUB_REPO: &str = "KingDomino/Postal-Annex-QR-Hub";
+
+const CONFIG_DIR_NAME: &str = "PostalPro";
+const LEGACY_QR_HUB_CONFIG_DIR_NAME: &str = "QR Hub";
 const LEGACY_CONFIG_DIR_NAME: &str = "PostalAnnexQRScanner";
 const CONFIG_FILENAME: &str = "config.json";
 
@@ -40,13 +44,19 @@ pub struct AppConfig {
 pub struct PostalMateConfig {
     pub enabled: bool,
     pub show_dropoff_hud: bool,
+    pub show_quick_dropoff_button: bool,
+    pub show_other_activities_settings_button: bool,
     pub auto_skip_email_receipt: bool,
-    pub fix_carrier_dropdown: bool,
+    pub auto_dismiss_ups_ap_error: bool,
+    pub auto_check_ship_to_customer_only: bool,
     pub auto_inject_dropoff: bool,
+    pub auto_set_ups_carrier: bool,
     pub intercept_qr_in_postalmate: bool,
     pub return_focus_after_scan: bool,
     pub hud_offset_x: i32,
     pub hud_offset_y: i32,
+    pub quick_dropoff_offset_x: i32,
+    pub quick_dropoff_offset_y: i32,
     pub carrier_col_start: f32,
     pub carrier_col_end: f32,
 }
@@ -56,13 +66,19 @@ impl Default for PostalMateConfig {
         Self {
             enabled: true,
             show_dropoff_hud: true,
+            show_quick_dropoff_button: true,
+            show_other_activities_settings_button: true,
             auto_skip_email_receipt: true,
-            fix_carrier_dropdown: true,
+            auto_dismiss_ups_ap_error: true,
+            auto_check_ship_to_customer_only: true,
             auto_inject_dropoff: true,
+            auto_set_ups_carrier: true,
             intercept_qr_in_postalmate: true,
-            return_focus_after_scan: true,
+            return_focus_after_scan: false,
             hud_offset_x: 0,
             hud_offset_y: 0,
+            quick_dropoff_offset_x: 0,
+            quick_dropoff_offset_y: 0,
             carrier_col_start: 0.565,
             carrier_col_end: 0.855,
         }
@@ -111,17 +127,25 @@ impl Default for AppConfig {
 }
 
 /// Resolves the platform configuration directory:
-/// - Windows: `%APPDATA%\QR Hub`
-/// - macOS / Linux: standard user config directory + `QR Hub`
+/// - Windows: `%APPDATA%\PostalPro`
+/// - macOS / Linux: standard user config directory + `PostalPro`
 pub fn config_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|b| b.config_dir().join(CONFIG_DIR_NAME))
 }
 
 /// Resolves the platform config file path:
-/// - Windows: `%APPDATA%\QR Hub\config.json`
-/// - macOS / Linux: standard user config directory + `QR Hub/config.json`
+/// - Windows: `%APPDATA%\PostalPro\config.json`
+/// - macOS / Linux: standard user config directory + `PostalPro/config.json`
 pub fn config_path() -> Option<PathBuf> {
     config_dir().map(|d| d.join(CONFIG_FILENAME))
+}
+
+fn legacy_qr_hub_config_path() -> Option<PathBuf> {
+    BaseDirs::new().map(|b| {
+        b.config_dir()
+            .join(LEGACY_QR_HUB_CONFIG_DIR_NAME)
+            .join(CONFIG_FILENAME)
+    })
 }
 
 fn legacy_config_path() -> Option<PathBuf> {
@@ -133,10 +157,22 @@ fn legacy_config_path() -> Option<PathBuf> {
 }
 
 impl AppConfig {
-    /// Loads configuration from [`config_path`] (or legacy `PostalAnnexQRScanner/config.json`
-    /// if the new path does not exist yet), returning `(config, existed_on_disk)`.
+    /// Loads configuration from [`config_path`] (or legacy `QR Hub/config.json` /
+    /// `PostalAnnexQRScanner/config.json` if the new path does not exist yet),
+    /// returning `(config, existed_on_disk)`.
     pub fn load_with_existing_flag() -> LoadedConfig {
-        Self::load_with_fallback(config_path().as_deref(), legacy_config_path().as_deref())
+        let primary = config_path();
+        let legacy_qr_hub = legacy_qr_hub_config_path();
+        let legacy_oldest = legacy_config_path();
+        let fallback = legacy_qr_hub
+            .as_deref()
+            .filter(|p| p.exists())
+            .or(legacy_oldest.as_deref());
+        let mut loaded = Self::load_with_fallback(primary.as_deref(), fallback);
+        if loaded.config.github_repo.trim().eq_ignore_ascii_case(LEGACY_QR_HUB_REPO) {
+            loaded.config.github_repo = DEFAULT_GITHUB_REPO.to_string();
+        }
+        loaded
     }
 
     /// Loads from `primary` if it exists on disk, otherwise from `legacy` if it exists.
@@ -353,10 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn config_dir_and_path_use_qr_hub_folder() {
+    fn config_dir_and_path_use_postalpro_folder() {
         let dir = config_dir().expect("config_dir should resolve");
         let path = config_path().expect("config_path should resolve");
-        assert_eq!(dir.file_name().unwrap(), "QR Hub");
+        assert_eq!(dir.file_name().unwrap(), "PostalPro");
         assert_eq!(path, dir.join("config.json"));
     }
 

@@ -1,41 +1,40 @@
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$srcDir = Join-Path $root 'src'
+$rustDir = Join-Path $root 'qr-hub'
 $distDir = Join-Path $root 'dist'
 $outExe = Join-Path $distDir 'PostalPro.exe'
 
-$csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path $csc)) {
-    throw "C# compiler not found at $csc"
-}
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+$mingwBin = Join-Path $env:LOCALAPPDATA 'llvm-mingw\bin'
+if (Test-Path $cargoBin) { $env:PATH = "$cargoBin;$env:PATH" }
+if (Test-Path $mingwBin) { $env:PATH = "$mingwBin;$env:PATH" }
 
-$wpfDir = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF'
-$uiaClient = Join-Path $wpfDir 'UIAutomationClient.dll'
-$uiaTypes  = Join-Path $wpfDir 'UIAutomationTypes.dll'
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    throw "Rust cargo toolchain not found on PATH."
+}
 
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | ForEach-Object { $_.FullName }
+Push-Location $rustDir
+try {
+    Write-Host "Running Postal Pro unit tests..."
+    & cargo test
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo test failed with exit code $LASTEXITCODE"
+    }
 
-$argsList = @(
-    '/nologo',
-    '/target:winexe',
-    '/platform:x64',
-    '/optimize+',
-    "/out:$outExe",
-    '/r:System.dll',
-    '/r:System.Core.dll',
-    '/r:System.Drawing.dll',
-    '/r:System.Windows.Forms.dll',
-    "/r:$uiaClient",
-    "/r:$uiaTypes"
-) + $sources
+    Write-Host "Building PostalPro.exe (release)..."
+    & cargo build --release
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release failed with exit code $LASTEXITCODE"
+    }
 
-Write-Host "Compiling PostalPro.exe..."
-& $csc @argsList
-if ($LASTEXITCODE -ne 0) {
-    throw "Compilation failed with exit code $LASTEXITCODE"
+    $builtExe = Join-Path $rustDir 'target\release\PostalPro.exe'
+    Copy-Item -Force $builtExe $outExe
+}
+finally {
+    Pop-Location
 }
 
 $fi = Get-Item $outExe

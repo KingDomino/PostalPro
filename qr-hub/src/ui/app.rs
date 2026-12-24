@@ -20,7 +20,7 @@ use postal_annex_qr_scanner::domain::{
 };
 use postal_annex_qr_scanner::installer;
 use postal_annex_qr_scanner::postalmate::{
-    PostalMateCommand, PostalMateEvent, PostalMateHandle, PostalMateStatus,
+    should_set_ups_carrier, PostalMateCommand, PostalMateEvent, PostalMateHandle, PostalMateStatus,
 };
 use postal_annex_qr_scanner::printer::{PrintEvent, PrintWorker};
 use postal_annex_qr_scanner::qr::{
@@ -50,7 +50,7 @@ const PACKING_NOTICE: &str = "Please charge customer for appropriate packing mat
 const UNRECOGNIZED_WARNING: &str =
     "Please check the return location of this QR code before accepting it.";
 const COUNTER_INSTRUCTIONS: [&str; 3] = [
-    "1. Scan QR in PostalMate Drop-Off, or press F3 to open QR Hub",
+    "1. Scan QR in PostalMate Drop-Off, or press F3 to open Postal Pro",
     "2. Label prints automatically to configured printer \u{2014} place on item",
     "3. Extracted RMA / tracking injects straight into PostalMate (Ctrl+V backup)",
 ];
@@ -126,9 +126,21 @@ enum CardAction {
     Reset,
 }
 
-/// The PostalAnnex+ Amazon QR Code Scanner application.
+/// Which decoupled UI surface (if any) the Postal Pro window is currently showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowView {
+    /// Quietly running in the system tray — no window visible on screen.
+    Hidden,
+    /// Standalone Postal Pro Settings window (opened from Other Activities or system tray).
+    Settings,
+    /// Drop-Off QR Hub scanner window (summoned ONLY from PostalMate's Drop-Off screen).
+    QrHub,
+}
+
+/// The Postal Pro companion & QR Hub application.
 pub struct ScannerApp {
     pub(super) config: AppConfig,
+    window_view: WindowView,
     state: ScannerStateMachine,
     scan_buffer: ScanBuffer,
     pub(super) print_worker: PrintWorker,
@@ -137,6 +149,10 @@ pub struct ScannerApp {
     pub(super) postalmate_status: PostalMateStatus,
     last_pm_injection: Option<(String, bool)>,
     summoned_from_postalmate: bool,
+    from_postalmate_stream_intercept: bool,
+    return_to_tray_after_settings: bool,
+    hide_to_tray_pending: bool,
+    allow_exit: bool,
 
     cached_qr: Option<CachedQr>,
     qr_error: Option<String>,
@@ -150,6 +166,7 @@ pub struct ScannerApp {
     pending_prints: VecDeque<PrintOrigin>,
 
     pub(super) settings_open: bool,
+    pub(super) settings_tab: settings::SettingsTab,
     pub(super) whats_new_open: bool,
     manual_input_open: bool,
     manual_input_text: String,
@@ -179,7 +196,12 @@ pub struct ScannerApp {
 
 impl ScannerApp {
     /// Builds the app: theme + fonts, config, background print/update workers.
-    pub fn new(cc: &eframe::CreationContext<'_>, just_installed: bool, just_updated: bool) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        just_installed: bool,
+        just_updated: bool,
+        start_hidden_in_tray: bool,
+    ) -> Self {
         let ctx = cc.egui_ctx.clone();
         let fonts = install_theme(&ctx);
         let brand_logo = load_brand_logo(&ctx);
@@ -236,6 +258,11 @@ impl ScannerApp {
 
         Self {
             config,
+            window_view: if start_hidden_in_tray {
+                WindowView::Hidden
+            } else {
+                WindowView::Settings
+            },
             state: ScannerStateMachine::new(),
             scan_buffer: ScanBuffer::new(),
             print_worker,
@@ -244,6 +271,10 @@ impl ScannerApp {
             postalmate_status: PostalMateStatus::default(),
             last_pm_injection: None,
             summoned_from_postalmate: false,
+            from_postalmate_stream_intercept: false,
+            return_to_tray_after_settings: false,
+            hide_to_tray_pending: false,
+            allow_exit: false,
             cached_qr: None,
             qr_error: None,
             clipboard_failed: false,
@@ -252,6 +283,7 @@ impl ScannerApp {
             screen_changed_at: Instant::now(),
             pending_prints: VecDeque::new(),
             settings_open: false,
+            settings_tab: settings::SettingsTab::PostalMate,
             whats_new_open: auto_open_whats_new,
             manual_input_open: false,
             manual_input_text: String::new(),
@@ -286,6 +318,12 @@ impl ScannerApp {
     // -----------------------------------------------------------------------
 
     pub(super) fn open_settings(&mut self) {
+        self.return_to_tray_after_settings = false;
+        self.open_settings_tab(settings::SettingsTab::QrPrinter);
+    }
+
+    pub(super) fn open_settings_tab(&mut self, tab: settings::SettingsTab) {
+        self.settings_tab = tab;
         self.show_channel_picker = None;
         self.whats_new_open = false;
         self.manual_input_open = false;
@@ -302,6 +340,10 @@ impl ScannerApp {
         self.settings_open = false;
         self.scan_buffer.clear();
         self.save_config_now();
+        if self.return_to_tray_after_settings {
+            self.return_to_tray_after_settings = false;
+            self.hide_to_tray_pending = true;
+        }
     }
 
     pub(super) fn open_whats_new(&mut self) {
@@ -469,6 +511,51 @@ impl ScannerApp {
         }
     }
 
+    pub(super) fn close_settings_to_tray(&mut self, ctx: &egui::Context) {
+        self.settings_open = false;
+        self.scan_buffer.clear();
+        self.save_config_now();
+        self.hide_to_tray(ctx);
+    }
+
+    pub(super) fn dismiss_qr_hub_to_dropoff(&mut self, ctx: &egui::Context) {
+        self.window_view = WindowView::Hidden;
+        self.settings_open = false;
+        self.whats_new_open = false;
+        self.manual_input_open = false;
+        self.manual_input_just_opened = false;
+        self.return_to_tray_after_settings = false;
+        self.scan_buffer.clear();
+        self.save_config_now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.postalmate
+            .send(PostalMateCommand::DismissQrHubToDropOff);
+    }
+
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.window_view = WindowView::Hidden;
+        self.settings_open = false;
+        self.whats_new_open = false;
+        self.manual_input_open = false;
+        self.manual_input_just_opened = false;
+        self.return_to_tray_after_settings = false;
+        self.scan_buffer.clear();
+        self.save_config_now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.postalmate.send(PostalMateCommand::HideMainWindow);
+    }
+
+    fn focus_egui_viewport(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn show_and_focus_window(&self, ctx: &egui::Context) {
+        self.focus_egui_viewport(ctx);
+        self.postalmate.send(PostalMateCommand::ShowMainWindow);
+    }
+
     fn handle_postalmate_event(
         &mut self,
         event: PostalMateEvent,
@@ -477,26 +564,67 @@ impl ScannerApp {
     ) {
         match event {
             PostalMateEvent::SummonQrHub => {
-                if self.settings_open {
-                    self.close_settings();
-                }
-                if self.manual_input_open {
-                    self.close_manual_input();
-                }
-                if self.whats_new_open {
-                    self.close_whats_new();
-                }
+                self.return_to_tray_after_settings = false;
+                self.from_postalmate_stream_intercept = false;
+                self.settings_open = false;
+                self.manual_input_open = false;
+                self.manual_input_just_opened = false;
+                self.whats_new_open = false;
                 self.reset_to_home(now);
                 self.summoned_from_postalmate = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.window_view = WindowView::QrHub;
+                self.focus_egui_viewport(ctx);
+            }
+            PostalMateEvent::HideWindow => {
+                // Worker already hid the Win32 HWND synchronously via ShowWindow(SW_HIDE).
+                // Do NOT queue ViewportCommand::Visible(false) here, otherwise a HideWindow
+                // drained when the window wakes up would immediately hide a freshly-summoned
+                // QR Hub window!
+                self.window_view = WindowView::Hidden;
+                self.settings_open = false;
+                self.whats_new_open = false;
+                self.manual_input_open = false;
+                self.manual_input_just_opened = false;
+                self.scan_buffer.clear();
+            }
+            PostalMateEvent::OpenSettings | PostalMateEvent::OpenPostalMateSettings => {
+                self.return_to_tray_after_settings = true;
+                self.settings_tab = settings::SettingsTab::PostalMate;
+                self.show_channel_picker = None;
+                self.whats_new_open = false;
+                self.manual_input_open = false;
+                self.settings_open = false;
+                self.scan_buffer.clear();
+                self.test_print = TestPrintStatus::Idle;
+                if !self.printers_refreshing {
+                    self.request_printer_refresh();
+                }
+                self.window_view = WindowView::Settings;
+                self.focus_egui_viewport(ctx);
+            }
+            PostalMateEvent::CheckForUpdates => {
+                self.return_to_tray_after_settings = true;
+                self.settings_tab = settings::SettingsTab::Updates;
+                self.show_channel_picker = None;
+                self.whats_new_open = false;
+                self.manual_input_open = false;
+                self.settings_open = false;
+                self.check_for_updates();
+                self.window_view = WindowView::Settings;
+                self.focus_egui_viewport(ctx);
+            }
+            PostalMateEvent::ExitRequested => {
+                self.allow_exit = true;
+                self.save_config_now();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             PostalMateEvent::InterceptedQrScan { raw_payload } => {
                 self.summoned_from_postalmate = true;
+                self.from_postalmate_stream_intercept = true;
                 self.process_submitted_scan(&raw_payload, ctx, now);
                 if matches!(self.state.screen(), ScreenState::AwaitingPrompt(_)) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.window_view = WindowView::QrHub;
+                    self.show_and_focus_window(ctx);
                 }
             }
             PostalMateEvent::InjectionResult {
@@ -511,7 +639,13 @@ impl ScannerApp {
                 });
             }
             PostalMateEvent::Status(status) => {
+                let dropoff_just_closed =
+                    self.postalmate_status.dropoff_open && !status.dropoff_open;
                 self.postalmate_status = status;
+                // QR Hub only belongs to the Drop-Off screen — if Drop-Off closes, hide QR Hub.
+                if dropoff_just_closed && self.window_view == WindowView::QrHub {
+                    self.hide_to_tray(ctx);
+                }
             }
             PostalMateEvent::ConfigUpdated(pm_cfg) => {
                 self.config.postalmate = pm_cfg;
@@ -539,8 +673,11 @@ impl ScannerApp {
             }
             UpdateEvent::Available(update) => {
                 self.update_phase = UpdatePhase::Available;
+                let version = update.version.clone();
                 self.available_update = Some(update);
                 self.update_banner_dismissed = false;
+                self.postalmate
+                    .send(PostalMateCommand::NotifyUpdateAvailable { version });
             }
             UpdateEvent::DownloadProgress { downloaded, total } => {
                 self.installing_update = true;
@@ -551,6 +688,7 @@ impl ScannerApp {
             }
             UpdateEvent::ReadyToRestart => {
                 self.update_phase = UpdatePhase::ReadyToRestart;
+                self.allow_exit = true;
                 self.save_config_now();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -684,12 +822,16 @@ impl ScannerApp {
                         && self.config.postalmate.enabled
                         && self.config.postalmate.auto_inject_dropoff
                     {
-                        let return_focus = self.config.postalmate.return_focus_after_scan
-                            && self.summoned_from_postalmate;
+                        let stay_in_qr_hub = !self.from_postalmate_stream_intercept
+                            || !self.config.postalmate.return_focus_after_scan;
+                        self.from_postalmate_stream_intercept = false;
                         self.summoned_from_postalmate = false;
+                        let set_carrier_ups = self.config.postalmate.auto_set_ups_carrier
+                            && should_set_ups_carrier(&text);
                         self.postalmate.send(PostalMateCommand::InjectTracking {
                             text: text.clone(),
-                            return_focus_to_postalmate: return_focus,
+                            set_carrier_ups,
+                            stay_in_qr_hub,
                         });
                     }
                     match clipboard::copy_text(&text) {
@@ -1681,6 +1823,40 @@ impl eframe::App for ScannerApp {
 
         self.poll_workers(ctx, now);
 
+        // Close-to-tray on Windows: OS-level Alt+F4 / close requests hide the window instead
+        // of terminating Postal Pro. Only Tray -> Exit Postal Pro or Auto-Update sets `allow_exit`.
+        if cfg!(windows) && ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.window_view == WindowView::QrHub {
+                self.dismiss_qr_hub_to_dropoff(ctx);
+            } else {
+                self.hide_to_tray(ctx);
+            }
+            return;
+        }
+
+        if cfg!(windows) && self.window_view == WindowView::Hidden {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.postalmate.send(PostalMateCommand::HideMainWindow);
+            self.flush_config_if_due(ctx, now);
+            return;
+        }
+
+        // Decoupled standalone Postal Pro Settings window (no QR Hub behind it).
+        if self.window_view == WindowView::Settings {
+            if chrome::show(ctx, "Postal Pro \u{2014} Settings") {
+                self.hide_to_tray(ctx);
+                return;
+            }
+            settings::show_standalone(self, ctx, now);
+            if self.whats_new_open {
+                whats_new::show(self, ctx);
+            }
+            self.flush_config_if_due(ctx, now);
+            return;
+        }
+
+        // QR Hub view (summoned exclusively from PostalMate's Drop-Off screen).
         // Shift+F1 toggles the manual QR input modal for debugging and troubleshooting.
         if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F1)) {
             if self.manual_input_open {
@@ -1688,6 +1864,17 @@ impl eframe::App for ScannerApp {
             } else {
                 self.open_manual_input();
             }
+        }
+
+        // Ephemeral QR Hub: pressing Esc (when no sub-modal is open) immediately closes
+        // QR Hub and returns focus straight back to PostalMate's Drop-Off screen.
+        if !self.settings_open
+            && !self.manual_input_open
+            && !self.whats_new_open
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.dismiss_qr_hub_to_dropoff(ctx);
+            return;
         }
 
         // Settings and Manual QR Input pause invisible scan capture; a scan closes What's New instead.
@@ -1719,7 +1906,10 @@ impl eframe::App for ScannerApp {
             }
         }
 
-        chrome::show(ctx);
+        if chrome::show(ctx, "Postal Pro \u{2014} QR Hub") {
+            self.dismiss_qr_hub_to_dropoff(ctx);
+            return;
+        }
         self.show_banners(ctx);
         self.show_home(ctx, now);
 
@@ -1734,6 +1924,11 @@ impl eframe::App for ScannerApp {
         }
         if !self.settings_open && !self.manual_input_open {
             Self::release_focus(ctx);
+        }
+
+        if cfg!(windows) && self.hide_to_tray_pending {
+            self.hide_to_tray_pending = false;
+            self.hide_to_tray(ctx);
         }
 
         self.flush_config_if_due(ctx, now);
@@ -1768,7 +1963,7 @@ fn footer_label(version: &str, active_printer: Option<&str>) -> String {
         || "No Printer Configured".to_string(),
         |p| format!("Printer: {p}"),
     );
-    format!("QR Hub v{version}  \u{2022}  {printer}")
+    format!("Postal Pro v{version}  \u{2022}  {printer}")
 }
 
 /// Lays out `add` in a horizontally centered column matching the card width.
@@ -2279,14 +2474,14 @@ mod tests {
     }
 
     #[test]
-    fn footer_label_uses_qr_hub_branding() {
+    fn footer_label_uses_postal_pro_branding() {
         assert_eq!(
-            footer_label("2.0.2", None),
-            "QR Hub v2.0.2  \u{2022}  No Printer Configured"
+            footer_label("2.2.0", None),
+            "Postal Pro v2.2.0  \u{2022}  No Printer Configured"
         );
         assert_eq!(
-            footer_label("2.0.2", Some("Zebra ZD421")),
-            "QR Hub v2.0.2  \u{2022}  Printer: Zebra ZD421"
+            footer_label("2.2.0", Some("Zebra ZD421")),
+            "Postal Pro v2.2.0  \u{2022}  Printer: Zebra ZD421"
         );
     }
 

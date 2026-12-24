@@ -1,28 +1,41 @@
 //! Zero-UAC per-user Windows self-installer, Start Menu / Desktop shortcuts, and uninstaller.
 //!
-//! When a release binary is launched from outside `%LOCALAPPDATA%\QR Hub\`
-//! (for example from Downloads, Desktop, or the legacy `%LOCALAPPDATA%\PostalAnnexQRScanner\`
-//! directory during an upgrade), [`handle_startup`] installs it into the canonical per-user
-//! directory, creates the Start Menu shortcut, registers Add/Remove Programs
-//! (`HKCU\...\Uninstall\QRHub`), cleans up any legacy shortcuts/registry keys, launches the
-//! installed copy with `--just-installed` (or `--just-updated` when migrating/updating),
-//! and asks the caller to exit. Subsequent auto-updates run `self_replace` in place so all
-//! shortcuts remain valid with zero UAC prompts.
+//! When a release binary is launched from outside `%LOCALAPPDATA%\PostalPro\`
+//! (for example from Downloads, Desktop, or a redundant `%LOCALAPPDATA%\QR Hub\` /
+//! `%LOCALAPPDATA%\PostalAnnexQRScanner\` installation), [`handle_startup`] installs it
+//! into the canonical per-user directory, creates the Start Menu shortcut, registers
+//! Add/Remove Programs (`HKCU\...\Uninstall\PostalPro`), automatically removes any
+//! redundant QR Hub installation (stopping it if running, deleting its install folder,
+//! shortcuts, and Installed Apps entry while preserving `%APPDATA%\QR Hub\config.json`
+//! for settings migration), launches the installed copy, and asks the caller to exit.
+//! Subsequent auto-updates run `self_replace` in place so all shortcuts remain valid
+//! with zero UAC prompts.
 
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 
 /// Full display name shown in Windows Installed Apps and shortcut tooltips.
-pub const APP_DISPLAY_NAME: &str = "QR Hub";
+pub const APP_DISPLAY_NAME: &str = "Postal Pro";
 /// Shortcut filename placed in Start Menu Programs and optionally on Desktop.
-pub const SHORTCUT_FILENAME: &str = "QR Hub.lnk";
+pub const SHORTCUT_FILENAME: &str = "Postal Pro.lnk";
 /// Directory name under `%LOCALAPPDATA%` holding the installed executable.
-pub const INSTALL_DIR_NAME: &str = "QR Hub";
+pub const INSTALL_DIR_NAME: &str = "PostalPro";
 /// Canonical installed executable filename.
-pub const INSTALLED_EXE_NAME: &str = "QR Hub.exe";
+pub const INSTALLED_EXE_NAME: &str = "PostalPro.exe";
 /// Per-user Uninstall registry subkey under `HKEY_CURRENT_USER`.
-pub const UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\QRHub";
+pub const UNINSTALL_REG_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PostalPro";
+
+/// Redundant QR Hub shortcut filename automatically removed when Postal Pro installs.
+pub const QR_HUB_SHORTCUT_FILENAME: &str = "QR Hub.lnk";
+/// Redundant QR Hub Uninstall registry subkey automatically removed when Postal Pro installs.
+pub const QR_HUB_UNINSTALL_REG_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\QRHub";
+/// Redundant QR Hub directory name under `%LOCALAPPDATA%`.
+pub const QR_HUB_INSTALL_DIR_NAME: &str = "QR Hub";
+/// Redundant QR Hub executable filename.
+pub const QR_HUB_EXE_NAME: &str = "QR Hub.exe";
 
 /// Legacy v2.0.1 shortcut filename cleaned up on upgrade and uninstall.
 pub const LEGACY_SHORTCUT_FILENAME: &str = "PostalAnnex+ Amazon QR Scanner.lnk";
@@ -51,6 +64,7 @@ pub struct CliFlags {
     pub uninstall: bool,
     pub quiet: bool,
     pub portable: bool,
+    pub show: bool,
     pub just_installed: bool,
     pub just_updated: bool,
 }
@@ -68,6 +82,7 @@ where
             "--uninstall" | "/uninstall" => flags.uninstall = true,
             "--quiet" | "/quiet" | "/s" => flags.quiet = true,
             "--portable" | "/portable" => flags.portable = true,
+            "--show" | "/show" => flags.show = true,
             "--just-installed" => flags.just_installed = true,
             "--just-updated" => flags.just_updated = true,
             _ => {}
@@ -94,24 +109,69 @@ fn normalize_path_for_cmp(path: &Path) -> String {
     stripped.trim_end_matches('\\').to_ascii_lowercase()
 }
 
-/// Returns the canonical per-user installation directory (`%LOCALAPPDATA%\QR Hub`).
+/// Returns the canonical per-user installation directory (`%LOCALAPPDATA%\PostalPro`).
 pub fn install_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|b| b.data_local_dir().join(INSTALL_DIR_NAME))
 }
 
-/// Returns the canonical installed executable path (`%LOCALAPPDATA%\QR Hub\QR Hub.exe`).
+/// Returns the canonical installed executable path (`%LOCALAPPDATA%\PostalPro\PostalPro.exe`).
 pub fn install_exe_path() -> Option<PathBuf> {
     install_dir().map(|dir| dir.join(INSTALLED_EXE_NAME))
+}
+
+/// Returns the redundant standalone QR Hub installation directory (`%LOCALAPPDATA%\QR Hub`).
+pub fn qr_hub_install_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|b| b.data_local_dir().join(QR_HUB_INSTALL_DIR_NAME))
+}
+
+/// Returns the redundant standalone QR Hub executable path (`%LOCALAPPDATA%\QR Hub\QR Hub.exe`).
+pub fn qr_hub_install_exe_path() -> Option<PathBuf> {
+    qr_hub_install_dir().map(|dir| dir.join(QR_HUB_EXE_NAME))
+}
+
+/// Returns the legacy v2.0.1 installation directory (`%LOCALAPPDATA%\PostalAnnexQRScanner`).
+pub fn legacy_install_dir() -> Option<PathBuf> {
+    BaseDirs::new().map(|b| b.data_local_dir().join(LEGACY_INSTALL_DIR_NAME))
 }
 
 /// Returns the legacy v2.0.1 installed executable path
 /// (`%LOCALAPPDATA%\PostalAnnexQRScanner\PostalAnnexQRScanner.exe`).
 pub fn legacy_install_exe_path() -> Option<PathBuf> {
-    BaseDirs::new().map(|b| {
-        b.data_local_dir()
-            .join(LEGACY_INSTALL_DIR_NAME)
-            .join(LEGACY_EXE_NAME)
-    })
+    legacy_install_dir().map(|dir| dir.join(LEGACY_EXE_NAME))
+}
+
+/// Returns `true` if `exe_name` belongs to a redundant standalone QR Hub / legacy scanner
+/// executable that should be stopped before Postal Pro deletes its installation folder.
+pub fn is_redundant_qr_hub_process_name(exe_name: &str) -> bool {
+    let trimmed = exe_name.trim();
+    trimmed.eq_ignore_ascii_case("QR Hub.exe")
+        || trimmed.eq_ignore_ascii_case("QR-Hub.exe")
+        || trimmed.eq_ignore_ascii_case("PostalAnnexQRScanner.exe")
+}
+
+/// Removes a redundant legacy installation directory (such as `%LOCALAPPDATA%\QR Hub`)
+/// unless the currently running executable lives inside it. Returns `true` if the
+/// directory existed and was removed.
+pub fn remove_redundant_install_dir(dir: &Path, cur_exe: &Path) -> bool {
+    if !dir.exists() {
+        return false;
+    }
+    if cur_exe
+        .parent()
+        .is_some_and(|parent| paths_equivalent(parent, dir))
+    {
+        return false;
+    }
+    for attempt in 0..4 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return true,
+            Err(_) if attempt < 3 => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// Returns `true` when the current process executable is already running from [`install_exe_path`].
@@ -170,36 +230,49 @@ pub fn create_desktop_shortcut() -> Result<PathBuf, String> {
 mod win32_impl {
     use std::ffi::{c_void, OsString};
     use std::fs;
+    use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use windows::core::{Interface, GUID, PCWSTR};
     use windows::Win32::Foundation::{
-        ERROR_SUCCESS, HANDLE, HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+        CloseHandle, BOOL, ERROR_SUCCESS, HANDLE, HWND, LPARAM, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+        WPARAM,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-        KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+        REG_SZ, REG_VALUE_TYPE,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     };
     use windows::Win32::UI::Shell::{
-        FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, SHGetKnownFolderPath, ShellLink,
-        KF_FLAG_CREATE,
+        FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_Startup, IShellLinkW, SHGetKnownFolderPath,
+        ShellLink, KF_FLAG_CREATE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
-        MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+        EnumWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES,
+        MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+        WM_CLOSE,
     };
 
     use super::{
-        install_dir, install_exe_path, is_running_from_install_dir, legacy_install_exe_path,
-        paths_equivalent, CliFlags, StartupAction, APP_DISPLAY_NAME, INSTALLED_EXE_NAME,
-        LEGACY_SHORTCUT_FILENAME, LEGACY_UNINSTALL_REG_SUBKEY, SHORTCUT_FILENAME,
-        UNINSTALL_REG_SUBKEY,
+        install_dir, install_exe_path, is_redundant_qr_hub_process_name,
+        is_running_from_install_dir, legacy_install_dir, legacy_install_exe_path, paths_equivalent,
+        qr_hub_install_dir, qr_hub_install_exe_path, remove_redundant_install_dir, CliFlags,
+        StartupAction, APP_DISPLAY_NAME, INSTALLED_EXE_NAME, LEGACY_SHORTCUT_FILENAME,
+        LEGACY_UNINSTALL_REG_SUBKEY, QR_HUB_SHORTCUT_FILENAME, QR_HUB_UNINSTALL_REG_SUBKEY,
+        SHORTCUT_FILENAME, UNINSTALL_REG_SUBKEY,
     };
     use crate::config::DEFAULT_GITHUB_REPO;
     use crate::updater::CURRENT_VERSION;
@@ -462,6 +535,10 @@ mod win32_impl {
         Ok(known_folder_path(&FOLDERID_Desktop)?.join(filename))
     }
 
+    fn startup_shortcut_path(filename: &str) -> Result<PathBuf, String> {
+        Ok(known_folder_path(&FOLDERID_Startup)?.join(filename))
+    }
+
     fn resolve_shortcut_target() -> Result<(PathBuf, PathBuf), String> {
         let dest_dir =
             install_dir().ok_or_else(|| "Could not locate %LOCALAPPDATA%.".to_string())?;
@@ -476,20 +553,161 @@ mod win32_impl {
         }
     }
 
-    /// Removes `filename` from both the Start Menu and the Desktop (best effort).
-    fn remove_shortcuts(filename: &str) {
+    /// Removes `filename` from Start Menu, Desktop, and Startup folders (best effort).
+    fn remove_shortcuts(filename: &str) -> bool {
+        let mut removed = false;
         let paths = [
             start_menu_shortcut_path(filename),
             desktop_shortcut_path(filename),
+            startup_shortcut_path(filename),
         ];
         for lnk in paths.into_iter().flatten() {
-            let _ = fs::remove_file(lnk);
+            if fs::remove_file(lnk).is_ok() {
+                removed = true;
+            }
+        }
+        removed
+    }
+
+    fn delete_run_reg_value(name: &str) {
+        let run_key = to_wide_null(r"Software\Microsoft\Windows\CurrentVersion\Run");
+        let val_name = to_wide_null(name);
+        let mut hkey = HKEY::default();
+        let err = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(run_key.as_ptr()),
+                0,
+                KEY_WRITE,
+                &mut hkey,
+            )
+        };
+        if err == ERROR_SUCCESS {
+            let _guard = RegKeyGuard(hkey);
+            unsafe {
+                let _ = RegDeleteValueW(hkey, PCWSTR(val_name.as_ptr()));
+            }
         }
     }
 
-    fn cleanup_legacy_install_artifacts() {
-        remove_shortcuts(LEGACY_SHORTCUT_FILENAME);
+    /// Gracefully closes (and if needed terminates) any running standalone QR Hub or
+    /// legacy PostalAnnexQRScanner process so its executable can be deleted cleanly.
+    fn stop_redundant_qr_hub_processes() {
+        let self_pid = std::process::id();
+        let mut target_pids = Vec::new();
+        unsafe {
+            if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut entry: PROCESSENTRY32W = zeroed();
+                entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+                if Process32FirstW(snap, &mut entry).is_ok() {
+                    loop {
+                        if entry.th32ProcessID != self_pid {
+                            let len = entry
+                                .szExeFile
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(entry.szExeFile.len());
+                            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                            if is_redundant_qr_hub_process_name(&name) {
+                                target_pids.push(entry.th32ProcessID);
+                            }
+                        }
+                        if Process32NextW(snap, &mut entry).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snap);
+            }
+        }
+
+        if target_pids.is_empty() {
+            return;
+        }
+
+        // Ask any top-level windows of those processes to close gracefully first.
+        unsafe extern "system" fn close_cb(h: HWND, lp: LPARAM) -> BOOL {
+            let pids = &*(lp.0 as *const Vec<u32>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pids.contains(&pid) {
+                let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            BOOL(1)
+        }
+        unsafe {
+            let _ = EnumWindows(
+                Some(close_cb),
+                LPARAM((&target_pids as *const Vec<u32>) as isize),
+            );
+        }
+
+        for pid in target_pids {
+            unsafe {
+                if let Ok(proc_h) =
+                    OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid)
+                {
+                    // WAIT_OBJECT_0 == 0
+                    if WaitForSingleObject(proc_h, 600).0 != 0 {
+                        let _ = TerminateProcess(proc_h, 0);
+                        let _ = WaitForSingleObject(proc_h, 400);
+                    }
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+        }
+    }
+
+    fn log_installer(msg: &str) {
+        if let Some(dir) = crate::config::config_dir() {
+            let _ = fs::create_dir_all(&dir);
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("postalpro.log"))
+            {
+                use std::io::Write;
+                let _ = writeln!(f, "installer: {msg}");
+            }
+        }
+    }
+
+    /// Detects and removes any redundant standalone QR Hub (and legacy v2.0.1
+    /// PostalAnnexQRScanner) installation alongside Postal Pro: stops running QR Hub
+    /// processes, removes Start Menu / Desktop / Startup shortcuts, cleans Installed Apps
+    /// & Run registry entries, and deletes `%LOCALAPPDATA%\QR Hub\` (while preserving
+    /// `%APPDATA%\QR Hub\config.json` so Postal Pro migrates printer calibration cleanly).
+    fn cleanup_legacy_install_artifacts(cur_exe: &Path) {
+        let qr_hub_dir = qr_hub_install_dir();
+        let legacy_dir = legacy_install_dir();
+        let qr_hub_dir_present = qr_hub_dir.as_deref().is_some_and(Path::exists);
+        let legacy_dir_present = legacy_dir.as_deref().is_some_and(Path::exists);
+
+        let qr_shortcuts_removed = remove_shortcuts(QR_HUB_SHORTCUT_FILENAME);
+        let legacy_shortcuts_removed = remove_shortcuts(LEGACY_SHORTCUT_FILENAME);
+        delete_reg_tree(QR_HUB_UNINSTALL_REG_SUBKEY);
         delete_reg_tree(LEGACY_UNINSTALL_REG_SUBKEY);
+        delete_run_reg_value("QR Hub");
+        delete_run_reg_value("QRHub");
+        delete_run_reg_value("PostalAnnexQRScanner");
+
+        if qr_hub_dir_present || legacy_dir_present {
+            stop_redundant_qr_hub_processes();
+        }
+
+        let qr_dir_removed = qr_hub_dir
+            .as_deref()
+            .is_some_and(|dir| remove_redundant_install_dir(dir, cur_exe));
+        let legacy_dir_removed = legacy_dir
+            .as_deref()
+            .is_some_and(|dir| remove_redundant_install_dir(dir, cur_exe));
+
+        if qr_shortcuts_removed || legacy_shortcuts_removed || qr_dir_removed || legacy_dir_removed
+        {
+            log_installer(&format!(
+                "removed redundant QR Hub artifacts (qr_dir={qr_dir_removed}, qr_shortcuts={qr_shortcuts_removed}, legacy_dir={legacy_dir_removed}, legacy_shortcuts={legacy_shortcuts_removed})"
+            ));
+        }
     }
 
     /// Ensures the Start Menu shortcut and Installed Apps entry exist (best effort).
@@ -533,21 +751,22 @@ mod win32_impl {
     fn run_uninstall(quiet: bool) {
         if !quiet
             && message_box(
-                "Uninstall QR Hub?\n\nYour saved printer settings will be kept.",
+                "Uninstall Postal Pro?\n\nYour saved printer and PostalMate settings will be kept.",
                 MB_YESNO | MB_ICONQUESTION,
             ) != IDYES
         {
             return;
         }
 
+        let cur_exe = std::env::current_exe().unwrap_or_default();
         remove_shortcuts(SHORTCUT_FILENAME);
         delete_reg_tree(UNINSTALL_REG_SUBKEY);
-        cleanup_legacy_install_artifacts();
+        cleanup_legacy_install_artifacts(&cur_exe);
 
         if let Some(dir) = install_dir() {
             cleanup_old_binaries(&dir);
             // Windows cannot remove a directory that is any process's working directory,
-            // and shortcuts launch QR Hub with the install dir as its CWD.
+            // and shortcuts launch Postal Pro with the install dir as its CWD.
             let _ = std::env::set_current_dir(std::env::temp_dir());
             let dest_exe = dir.join(INSTALLED_EXE_NAME);
             if is_running_from_install_dir() {
@@ -561,7 +780,7 @@ mod win32_impl {
         }
 
         if !quiet {
-            message_box("QR Hub has been uninstalled.", MB_OK | MB_ICONINFORMATION);
+            message_box("Postal Pro has been uninstalled.", MB_OK | MB_ICONINFORMATION);
         }
     }
 
@@ -589,7 +808,7 @@ mod win32_impl {
 
         if paths_equivalent(&cur_exe, &dest_exe) {
             cleanup_old_binaries(&dest_dir);
-            cleanup_legacy_install_artifacts();
+            cleanup_legacy_install_artifacts(&cur_exe);
             register_install(&dest_dir, &dest_exe, false);
             return StartupAction::RunApp {
                 just_installed: flags.just_installed,
@@ -598,13 +817,15 @@ mod win32_impl {
         }
 
         let from_legacy_install = legacy_install_exe_path()
-            .is_some_and(|legacy_exe| paths_equivalent(&cur_exe, &legacy_exe));
+            .is_some_and(|legacy_exe| paths_equivalent(&cur_exe, &legacy_exe))
+            || qr_hub_install_exe_path()
+                .is_some_and(|qr_exe| paths_equivalent(&cur_exe, &qr_exe));
         let is_update_migration = from_legacy_install || flags.just_updated;
 
         // Debug builds only self-install when explicitly asked to (`--install`).
         let should_install = !cfg!(debug_assertions) || flags.install;
         if should_install && install_binary(&cur_exe, &dest_dir, &dest_exe).is_ok() {
-            cleanup_legacy_install_artifacts();
+            cleanup_legacy_install_artifacts(&cur_exe);
             register_install(&dest_dir, &dest_exe, true);
             let launch_flag = if is_update_migration {
                 "--just-updated"
@@ -676,10 +897,17 @@ mod tests {
     fn install_exe_path_uses_canonical_directory_and_filename() {
         let exe = install_exe_path().expect("install path should resolve");
         let dir = exe.parent().expect("install dir parent");
-        assert_eq!(exe.file_name().unwrap(), "QR Hub.exe");
-        assert_eq!(dir.file_name().unwrap(), "QR Hub");
-        assert_eq!(APP_DISPLAY_NAME, "QR Hub");
-        assert_eq!(SHORTCUT_FILENAME, "QR Hub.lnk");
+        assert_eq!(exe.file_name().unwrap(), "PostalPro.exe");
+        assert_eq!(dir.file_name().unwrap(), "PostalPro");
+        assert_eq!(APP_DISPLAY_NAME, "Postal Pro");
+        assert_eq!(SHORTCUT_FILENAME, "Postal Pro.lnk");
+
+        let qr_hub = qr_hub_install_exe_path().expect("qr hub install path should resolve");
+        assert_eq!(qr_hub.file_name().unwrap(), QR_HUB_EXE_NAME);
+        assert_eq!(
+            qr_hub.parent().unwrap().file_name().unwrap(),
+            QR_HUB_INSTALL_DIR_NAME
+        );
 
         let legacy = legacy_install_exe_path().expect("legacy install path should resolve");
         assert_eq!(legacy.file_name().unwrap(), LEGACY_EXE_NAME);
@@ -687,6 +915,40 @@ mod tests {
             legacy.parent().unwrap().file_name().unwrap(),
             LEGACY_INSTALL_DIR_NAME
         );
+    }
+
+    #[test]
+    fn redundant_qr_hub_process_name_matching_is_precise() {
+        assert!(is_redundant_qr_hub_process_name("QR Hub.exe"));
+        assert!(is_redundant_qr_hub_process_name("qr hub.exe"));
+        assert!(is_redundant_qr_hub_process_name("QR-Hub.exe"));
+        assert!(is_redundant_qr_hub_process_name("PostalAnnexQRScanner.exe"));
+        assert!(!is_redundant_qr_hub_process_name("PostalPro.exe"));
+        assert!(!is_redundant_qr_hub_process_name("PM_Win.exe"));
+    }
+
+    #[test]
+    fn remove_redundant_install_dir_deletes_only_when_not_running_inside_it() {
+        let base = std::env::temp_dir().join(format!(
+            "postalpro_qr_hub_cleanup_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let qr_dir = base.join("QR Hub");
+        std::fs::create_dir_all(&qr_dir).unwrap();
+        let qr_exe = qr_dir.join("QR Hub.exe");
+        std::fs::write(&qr_exe, b"dummy").unwrap();
+
+        // Must NOT delete if cur_exe is inside the folder itself
+        assert!(!remove_redundant_install_dir(&qr_dir, &qr_exe));
+        assert!(qr_dir.exists());
+
+        // Must delete when Postal Pro is running from elsewhere
+        let postalpro_exe = base.join("PostalPro").join("PostalPro.exe");
+        assert!(remove_redundant_install_dir(&qr_dir, &postalpro_exe));
+        assert!(!qr_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

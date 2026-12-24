@@ -33,7 +33,6 @@ use crate::wide::to_wide_null;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudAction {
-    RecordPrint,
     RecordEmail,
     SummonQrHub,
     PmQr,
@@ -42,7 +41,6 @@ pub enum HudAction {
     FocusScan,
     CarrierMenu,
     ToggleSkipEmail,
-    ToggleDropdownFix,
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +49,6 @@ pub struct HudState {
     pub delete_enabled: bool,
     pub no_receipts: bool,
     pub skip_email: bool,
-    pub dropdown_fix: bool,
     pub status_text: String,
     pub status_highlight: bool,
 }
@@ -63,7 +60,6 @@ impl Default for HudState {
             delete_enabled: false,
             no_receipts: false,
             skip_email: true,
-            dropdown_fix: true,
             status_text: "Ready \u{2022} Scan barcode or F3".to_string(),
             status_highlight: false,
         }
@@ -152,7 +148,6 @@ pub fn update_hud(x: i32, y: i32, w: i32, h: i32, new_state: HudState) {
             || rt.state.delete_enabled != new_state.delete_enabled
             || rt.state.no_receipts != new_state.no_receipts
             || rt.state.skip_email != new_state.skip_email
-            || rt.state.dropdown_fix != new_state.dropdown_fix
             || rt.state.status_text != new_state.status_text
             || rt.state.status_highlight != new_state.status_highlight;
 
@@ -227,8 +222,8 @@ pub struct HudWindow {
 
 impl HudWindow {
     pub fn create() -> Option<Self> {
-        let class_name = to_wide_null("QRHubPostalMateHudClass");
-        let title = to_wide_null("QR Hub PostalMate HUD");
+        let class_name = to_wide_null("PostalProDropOffHudClass");
+        let title = to_wide_null("Postal Pro Drop-Off HUD");
 
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
@@ -370,33 +365,15 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
     let gap = 5;
     let avail_w = (w - left_pad - right_pad).max(460);
 
-    // Row 1 (5 buttons)
+    // Row 1 (4 buttons: Record + Email, QR Hub, PM QR, Receipt Toggle; Ctrl+Enter remains keyboard-only)
     let r1_y = 6;
     let r1_h = 40;
-    let w_rec = (avail_w * 23) / 100;
-    let w_email = (avail_w * 21) / 100;
-    let w_qrhub = (avail_w * 17) / 100;
-    let w_pmqr = (avail_w * 16) / 100;
-    let w_rcpt = avail_w - w_rec - w_email - w_qrhub - w_pmqr - gap * 4;
+    let w_email = (avail_w * 28) / 100;
+    let w_qrhub = (avail_w * 24) / 100;
+    let w_pmqr = (avail_w * 22) / 100;
+    let w_rcpt = avail_w - w_email - w_qrhub - w_pmqr - gap * 3;
 
     let mut x = left_pad;
-    rt.buttons.push(ButtonRect {
-        action: HudAction::RecordPrint,
-        rect: RECT {
-            left: x,
-            top: r1_y,
-            right: x + w_rec,
-            bottom: r1_y + r1_h,
-        },
-        title: "Record & Print".to_string(),
-        shortcut: "Ctrl+Enter".to_string(),
-        normal_bg: rgb(16, 148, 96),
-        hover_bg: rgb(20, 175, 114),
-        enabled: rt.state.record_enabled,
-        compact: false,
-    });
-    x += w_rec + gap;
-
     rt.buttons.push(ButtonRect {
         action: HudAction::RecordEmail,
         rect: RECT {
@@ -469,19 +446,19 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
         compact: false,
     });
 
-    // Row 2 (5 utility buttons + status area)
+    // Row 2 (4 utility buttons + status area)
     let r2_y = r1_y + r1_h + 5;
     let r2_h = (h - r2_y - 5).max(26);
     x = left_pad;
 
-    let row2_specs: [(HudAction, String, u32, u32, bool, i32); 5] = [
+    let row2_specs: [(HudAction, String, u32, u32, bool, i32); 4] = [
         (
             HudAction::Delete,
             "Delete [Ctrl+D]".to_string(),
             rgb(127, 29, 29),
             rgb(153, 27, 27),
             rt.state.delete_enabled,
-            96,
+            100,
         ),
         (
             HudAction::FocusScan,
@@ -489,7 +466,7 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
             rgb(42, 51, 68),
             rgb(56, 68, 90),
             true,
-            88,
+            92,
         ),
         (
             HudAction::CarrierMenu,
@@ -497,7 +474,7 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
             rgb(42, 51, 68),
             rgb(56, 68, 90),
             true,
-            96,
+            100,
         ),
         (
             HudAction::ToggleSkipEmail,
@@ -517,27 +494,7 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
                 rgb(100, 116, 139)
             },
             true,
-            94,
-        ),
-        (
-            HudAction::ToggleDropdownFix,
-            if rt.state.dropdown_fix {
-                "1-Click: ON".to_string()
-            } else {
-                "1-Click: OFF".to_string()
-            },
-            if rt.state.dropdown_fix {
-                rgb(15, 118, 110)
-            } else {
-                rgb(71, 85, 105)
-            },
-            if rt.state.dropdown_fix {
-                rgb(20, 140, 130)
-            } else {
-                rgb(100, 116, 139)
-            },
-            true,
-            84,
+            98,
         ),
     ];
 

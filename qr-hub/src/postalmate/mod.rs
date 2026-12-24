@@ -1,12 +1,20 @@
-//! PostalMate (`PM_Win.exe`) integration: direct tracking/RMA injection, seamless QR
-//! interception on the Drop-Off scan box, keyboard shortcuts, 1-click `TDBGrid` carrier
-//! dropdown fix, verified `Receipt Options` (`TFormPMReceiptPrintConfirm`) auto-skip,
-//! `F3` QR Hub summon, and a native Win32 `WS_EX_NOACTIVATE` docked HUD bar.
+//! PostalMate (`PM_Win.exe`) integration: direct tracking/RMA injection, automatic UPS
+//! carrier override & warning confirmation for non-1Z QR scans, seamless QR interception
+//! on the Drop-Off scan box, keyboard shortcuts, `F4` carrier dropdown opener,
+//! mid-shipment Drop-Off launcher, verified `Receipt Options` (`TFormPMReceiptPrintConfirm`)
+//! auto-skip, `F3` Postal Pro summon, Windows system tray icon, and native Win32
+//! `WS_EX_NOACTIVATE` overlays.
 
 #[cfg(windows)]
 mod bridge;
 #[cfg(windows)]
 mod hud;
+#[cfg(windows)]
+mod quick_dropoff;
+#[cfg(windows)]
+mod settings_btn;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod worker;
 
@@ -15,32 +23,50 @@ use std::sync::Arc;
 use crate::config::PostalMateConfig;
 use crate::domain::parser::{classify_scan, ScanRoute};
 
-/// Snapshot of PostalMate connection & Drop-Off screen state for the QR Hub UI.
+/// Snapshot of PostalMate connection & Drop-Off screen state for the Postal Pro UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostalMateStatus {
     pub postalmate_running: bool,
     pub dropoff_open: bool,
+    pub mid_shipment_ready: bool,
     pub last_message: Option<String>,
 }
 
-/// Commands sent from the QR Hub UI thread to the PostalMate Win32 worker thread.
+/// Commands sent from the Postal Pro UI thread to the PostalMate Win32 worker thread.
 #[derive(Debug, Clone)]
 pub enum PostalMateCommand {
     UpdateConfig(PostalMateConfig),
-    RegisterQrHubWindow(isize),
+    RegisterMainWindow(isize),
     InjectTracking {
         text: String,
-        return_focus_to_postalmate: bool,
+        set_carrier_ups: bool,
+        stay_in_qr_hub: bool,
     },
     SummonPostalMateDropOff,
+    DismissQrHubToDropOff,
+    HideMainWindow,
+    ShowMainWindow,
+    NotifyUpdateAvailable {
+        version: String,
+    },
     Shutdown,
 }
 
-/// Events emitted by the PostalMate Win32 worker thread back to the QR Hub UI.
+/// Events emitted by the PostalMate Win32 worker thread back to the Postal Pro UI.
 #[derive(Debug, Clone)]
 pub enum PostalMateEvent {
     /// Associate pressed `F3` in PostalMate or clicked **QR Hub [F3]** on the docked HUD.
     SummonQrHub,
+    /// Ephemeral QR Hub was auto-dismissed (e.g. user clicked outside it or pressed F3).
+    HideWindow,
+    /// User chose **Settings** from the system tray menu.
+    OpenSettings,
+    /// User clicked the **Postal Pro Settings** button on PostalMate's Other Activities tab.
+    OpenPostalMateSettings,
+    /// User chose **Check for Updates** from the system tray menu.
+    CheckForUpdates,
+    /// User chose **Exit Postal Pro** from the system tray menu.
+    ExitRequested,
     /// An unambiguous return QR (`AFNLFBF|`, `AFNLF|`, `HR|`, `UNPK-`) was scanned
     /// directly inside PostalMate's Drop-Off tracking box and intercepted cleanly.
     InterceptedQrScan { raw_payload: String },
@@ -52,7 +78,7 @@ pub enum PostalMateEvent {
     },
     /// Connection / Drop-Off status changed.
     Status(PostalMateStatus),
-    /// User toggled an option or dragged the HUD bar inside PostalMate; persist to `config.json`.
+    /// User toggled an option or dragged an overlay inside PostalMate; persist to `config.json`.
     ConfigUpdated(PostalMateConfig),
 }
 
@@ -94,6 +120,17 @@ pub fn should_auto_intercept_in_postalmate(raw_text: &str) -> bool {
             | ScanRoute::HappyReturn { .. }
             | ScanRoute::Unpacked { .. }
     )
+}
+
+/// Returns `true` when an injected QR Hub tracking/RMA code should be explicitly switched
+/// from PostalMate's default `Auto-Detect` carrier to `UPS`.
+///
+/// Standard `1Z...` UPS tracking numbers are already auto-detected by PostalMate, so they
+/// return `false`; all other QR Hub payloads (Amazon RMAs, Happy Returns, non-1Z UNPK)
+/// return `true`.
+pub fn should_set_ups_carrier(tracking: &str) -> bool {
+    let trimmed = tracking.trim();
+    !trimmed.is_empty() && !trimmed.to_ascii_uppercase().starts_with("1Z")
 }
 
 #[cfg(windows)]
@@ -199,5 +236,15 @@ mod tests {
         assert!(!is_streaming_qr_prefix("1Z12E33Y"));
         assert!(!is_streaming_qr_prefix("789012345"));
         assert!(!is_streaming_qr_prefix("940011189"));
+    }
+
+    #[test]
+    fn ups_carrier_override_skips_1z_and_applies_to_all_other_qr_codes() {
+        assert!(!should_set_ups_carrier("1Z12E33Y3451233145"));
+        assert!(!should_set_ups_carrier("1z12e33y3451233145"));
+        assert!(!should_set_ups_carrier("   "));
+        assert!(should_set_ups_carrier("DZWKHBHRRRMA"));
+        assert!(should_set_ups_carrier("HR|ABC123456"));
+        assert!(should_set_ups_carrier("RMA-998877"));
     }
 }

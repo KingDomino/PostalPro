@@ -23,7 +23,10 @@ const CONTROL_BTN_WIDTH: f32 = 40.0;
 const WINDOW_BORDER_COLOR: Color32 = Color32::from_rgb(0xcf, 0xd6, 0xdf);
 
 /// Renders the borderless window chrome, 8-way resize hit-testing, and outer hairline border.
-pub(super) fn show(ctx: &egui::Context) {
+/// Returns `true` if the user clicked the top-right close button (so the caller can hide the
+/// window to the system tray instead of terminating Postal Pro).
+pub(super) fn show(ctx: &egui::Context, title: &str) -> bool {
+    let mut close_clicked = false;
     let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let screen_rect = ctx.screen_rect();
 
@@ -63,7 +66,7 @@ pub(super) fn show(ctx: &egui::Context) {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_maximized));
             }
 
-            // Left: compact vector QR Hub mark + title.
+            // Left: compact vector Postal Pro mark + title.
             let brand_rect = drag_rect.shrink2(Vec2::new(10.0, 0.0));
             ui.allocate_new_ui(
                 egui::UiBuilder::new()
@@ -75,7 +78,7 @@ pub(super) fn show(ctx: &egui::Context) {
                     if ui.is_rect_visible(mark_rect) {
                         paint_mini_qr_mark(ui.painter(), mark_rect);
                     }
-                    ui.add(label("QR Hub", font_semibold(12.5), NAVY));
+                    ui.add(label(title, font_semibold(12.5), NAVY));
                 },
             );
 
@@ -95,12 +98,18 @@ pub(super) fn show(ctx: &egui::Context) {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let ppp = ctx.pixels_per_point();
 
-                    if window_control_button(ui, "chrome_close", "Close", true, |p, r, fg, _| {
-                        paint_close_glyph(p, r.center(), ppp, fg);
-                    })
+                    if window_control_button(
+                        ui,
+                        "chrome_close",
+                        "Close Window",
+                        true,
+                        |p, r, fg, _| {
+                            paint_close_glyph(p, r.center(), ppp, fg);
+                        },
+                    )
                     .clicked()
                     {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                        close_clicked = true;
                     }
 
                     let max_tooltip = if is_maximized { "Restore" } else { "Maximize" };
@@ -148,6 +157,8 @@ pub(super) fn show(ctx: &egui::Context) {
             StrokeKind::Inside,
         );
     }
+
+    close_clicked
 }
 
 /// Detects pointer hover/press along the outer resize border, updates the cursor, and

@@ -3,7 +3,8 @@
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Align, Color32, ComboBox, DragValue, Id, Layout, Modal, ScrollArea, Slider, TextEdit, Ui,
+    self, Align, Color32, ComboBox, DragValue, Frame, Id, Layout, Margin, Modal, ScrollArea,
+    Slider, Stroke, TextEdit, Ui,
 };
 
 use postal_annex_qr_scanner::config::{AppConfig, UpdateChannel};
@@ -18,7 +19,137 @@ use super::{
     ButtonStyle, MODAL_WIDTH,
 };
 
-/// Renders the centered Settings modal over a click-blocking backdrop scrim.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    #[default]
+    PostalMate,
+    QrPrinter,
+    Updates,
+}
+
+/// Renders Postal Pro Settings as a clean standalone full-window page (completely
+/// decoupled from QR Hub so opening Settings never shows the QR scanner UI behind it).
+pub(super) fn show_standalone(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
+    let mut should_close = false;
+    let mut open_whats_new = false;
+    let mut config_changed_discrete = false;
+    let mut config_changed_continuous = false;
+    let shift_held = ctx.input(|i| i.modifiers.shift);
+    app.show_channel_picker.get_or_insert(shift_held);
+
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        should_close = true;
+    }
+
+    egui::TopBottomPanel::bottom("standalone_settings_footer")
+        .frame(
+            Frame::new()
+                .fill(WINDOW_BG)
+                .inner_margin(Margin::symmetric(18, 12)),
+        )
+        .show_separator_line(true)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(err) = &app.config_error {
+                    ui.add(
+                        label(
+                            format!("Save error: {err}"),
+                            font_regular(11.0),
+                            DANGER_TEXT,
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(err.as_str());
+                } else {
+                    ui.add(label(
+                        format!("Postal Pro v{CURRENT_VERSION}"),
+                        font_regular(11.0),
+                        MUTED,
+                    ));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let font = font_bold(13.5);
+                    let w = text_button_width(ui, "Done", font.clone(), 20.0);
+                    if flat_button(
+                        ui,
+                        egui::vec2(w, 32.0),
+                        "Done",
+                        font,
+                        ButtonStyle::solid(NAVY, NAVY_HOVER, WHITE),
+                    )
+                    .clicked()
+                    {
+                        should_close = true;
+                    }
+                });
+            });
+        });
+
+    egui::CentralPanel::default()
+        .frame(
+            Frame::new()
+                .fill(WHITE)
+                .inner_margin(Margin::symmetric(18, 14)),
+        )
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+
+            ui.add(label("Postal Pro Settings", font_bold(19.0), NAVY));
+            settings_tab_bar(ui, &mut app.settings_tab);
+            ui.add(egui::Separator::default().spacing(6.0));
+
+            ScrollArea::vertical()
+                .id_salt(("standalone_settings_scroll", app.settings_tab as u8))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+
+                    match app.settings_tab {
+                        SettingsTab::PostalMate => {
+                            postalmate_section(app, ui, &mut config_changed_discrete);
+                        }
+                        SettingsTab::QrPrinter => {
+                            printer_section(app, ui, &mut config_changed_discrete);
+                            ui.add(egui::Separator::default().spacing(12.0));
+                            calibration_section(
+                                app,
+                                ui,
+                                &mut config_changed_discrete,
+                                &mut config_changed_continuous,
+                            );
+                        }
+                        SettingsTab::Updates => {
+                            updates_section(
+                                app,
+                                ui,
+                                &mut config_changed_discrete,
+                                &mut config_changed_continuous,
+                                &mut open_whats_new,
+                            );
+                        }
+                    }
+                    ui.add_space(6.0);
+                });
+        });
+
+    if config_changed_discrete {
+        app.config_dirty_at = Some(now);
+        app.save_config_now();
+    } else if config_changed_continuous {
+        app.config_dirty_at = Some(now);
+    }
+
+    if open_whats_new {
+        app.open_whats_new();
+    } else if should_close {
+        app.close_settings_to_tray(ctx);
+    }
+}
+
+/// Renders the centered Postal Pro Settings modal with clean tabbed sections so rare
+/// configuration and screen automations never clutter daily counter workflows.
 pub(super) fn show(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
     let mut should_close = false;
     let mut open_whats_new = false;
@@ -27,7 +158,7 @@ pub(super) fn show(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
     let shift_held = ctx.input(|i| i.modifiers.shift);
     app.show_channel_picker.get_or_insert(shift_held);
 
-    let max_body_height = (ctx.screen_rect().height() - 150.0).clamp(180.0, 520.0);
+    let max_body_height = (ctx.screen_rect().height() - 185.0).clamp(180.0, 520.0);
 
     let modal_response = Modal::new(Id::new("settings_modal"))
         .backdrop_color(Color32::from_black_alpha(110))
@@ -38,7 +169,7 @@ pub(super) fn show(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
 
             // Header bar
             ui.horizontal(|ui| {
-                ui.add(label("Settings", font_bold(18.0), NAVY));
+                ui.add(label("Postal Pro Settings", font_bold(18.0), NAVY));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if close_icon_button(ui, 26.0, MUTED, GRAY_150)
                         .on_hover_text("Close (Esc)")
@@ -49,44 +180,43 @@ pub(super) fn show(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
                 });
             });
 
-            ui.add(egui::Separator::default().spacing(8.0));
+            // Clean segmented tab bar
+            settings_tab_bar(ui, &mut app.settings_tab);
+
+            ui.add(egui::Separator::default().spacing(6.0));
 
             ScrollArea::vertical()
-                .id_salt("settings_scroll")
+                .id_salt(("settings_scroll", app.settings_tab as u8))
                 .max_height(max_body_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
 
-                    // Section 1: Thermal Printer
-                    printer_section(app, ui, &mut config_changed_discrete);
-
-                    ui.add(egui::Separator::default().spacing(12.0));
-
-                    // Section 2: 4" x 6" Label Calibration
-                    calibration_section(
-                        app,
-                        ui,
-                        &mut config_changed_discrete,
-                        &mut config_changed_continuous,
-                    );
-
-                    ui.add(egui::Separator::default().spacing(12.0));
-
-                    // Section 3: PostalMate Integration
-                    postalmate_section(app, ui, &mut config_changed_discrete);
-
-                    ui.add(egui::Separator::default().spacing(12.0));
-
-                    // Section 4: Updates & Info
-                    updates_section(
-                        app,
-                        ui,
-                        &mut config_changed_discrete,
-                        &mut config_changed_continuous,
-                        &mut open_whats_new,
-                    );
+                    match app.settings_tab {
+                        SettingsTab::PostalMate => {
+                            postalmate_section(app, ui, &mut config_changed_discrete);
+                        }
+                        SettingsTab::QrPrinter => {
+                            printer_section(app, ui, &mut config_changed_discrete);
+                            ui.add(egui::Separator::default().spacing(12.0));
+                            calibration_section(
+                                app,
+                                ui,
+                                &mut config_changed_discrete,
+                                &mut config_changed_continuous,
+                            );
+                        }
+                        SettingsTab::Updates => {
+                            updates_section(
+                                app,
+                                ui,
+                                &mut config_changed_discrete,
+                                &mut config_changed_continuous,
+                                &mut open_whats_new,
+                            );
+                        }
+                    }
 
                     ui.add_space(4.0);
                 });
@@ -137,6 +267,41 @@ pub(super) fn show(app: &mut ScannerApp, ctx: &egui::Context, now: Instant) {
     } else if should_close || modal_response.should_close() {
         app.close_settings();
     }
+}
+
+fn settings_tab_bar(ui: &mut Ui, active: &mut SettingsTab) {
+    let tabs = [
+        (SettingsTab::PostalMate, "PostalMate"),
+        (SettingsTab::QrPrinter, "QR & Printer"),
+        (SettingsTab::Updates, "Updates & App"),
+    ];
+    let gap = 6.0;
+    let tab_w = ((ui.available_width() - gap * 2.0) / 3.0).floor().max(80.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for (tab, title) in tabs {
+            let selected = *active == tab;
+            let style = if selected {
+                ButtonStyle::solid(NAVY, NAVY_HOVER, WHITE).with_radius(6)
+            } else {
+                ButtonStyle::solid(GRAY_150, GRAY_300, TEXT_BODY)
+                    .with_stroke(GRAY_400)
+                    .with_radius(6)
+            };
+            if flat_button(
+                ui,
+                egui::vec2(tab_w, 30.0),
+                title,
+                font_semibold(12.5),
+                style,
+            )
+            .clicked()
+            {
+                *active = tab;
+            }
+        }
+    });
 }
 
 fn section_heading(ui: &mut Ui, title: &str) {
@@ -344,14 +509,16 @@ fn calibration_section(
 }
 
 fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
-    section_heading(ui, "POSTALMATE INTEGRATION");
+    section_heading(ui, "CONNECTION & MASTER SWITCH");
 
     let status_text = if !app.config.postalmate.enabled {
         "Integration paused"
     } else if app.postalmate_status.dropoff_open {
         "Connected \u{2022} Drop-Off screen active"
+    } else if app.postalmate_status.mid_shipment_ready {
+        "Connected \u{2022} Mid-shipment (Ctrl+Shift+D opens Drop-Off)"
     } else if app.postalmate_status.postalmate_running {
-        "Connected \u{2022} Press F3 in PostalMate to summon QR Hub"
+        "Connected \u{2022} Press F3 in PostalMate to open Postal Pro"
     } else {
         "Waiting for PostalMate (PM_Win.exe)"
     };
@@ -365,7 +532,7 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
     if ui
         .checkbox(
             &mut app.config.postalmate.enabled,
-            "Enable PostalMate integration (F3 summon, shortcuts & injection)",
+            "Enable PostalMate integration (F3 summon, shortcuts & automations)",
         )
         .changed()
     {
@@ -373,6 +540,40 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
     }
 
     ui.add_enabled_ui(app.config.postalmate.enabled, |ui| {
+        ui.add(egui::Separator::default().spacing(8.0));
+        section_heading(ui, "SCREEN AUTOMATIONS");
+
+        if ui
+            .checkbox(
+                &mut app.config.postalmate.auto_skip_email_receipt,
+                "Drop-Off: Auto-skip Receipt Options email popup (print immediately)",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
+        if ui
+            .checkbox(
+                &mut app.config.postalmate.auto_dismiss_ups_ap_error,
+                "Drop-Off: Auto-dismiss UPS non-1Z upload warnings (Online Error + Access Point)",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
+        if ui
+            .checkbox(
+                &mut app.config.postalmate.auto_check_ship_to_customer_only,
+                "Ship-To: Auto-check 'Show only records for this customer' on page entry",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
+
+        ui.add(egui::Separator::default().spacing(8.0));
+        section_heading(ui, "OVERLAYS & LAUNCHERS");
+
         if ui
             .checkbox(
                 &mut app.config.postalmate.show_dropoff_hud,
@@ -384,8 +585,8 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         }
         if ui
             .checkbox(
-                &mut app.config.postalmate.auto_skip_email_receipt,
-                "Auto-skip Receipt Options email popup (print immediately)",
+                &mut app.config.postalmate.show_quick_dropoff_button,
+                "Show mid-shipment floating Drop-Off button (Ctrl+Shift+D)",
             )
             .changed()
         {
@@ -393,13 +594,35 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         }
         if ui
             .checkbox(
-                &mut app.config.postalmate.fix_carrier_dropdown,
-                "Fix 1-click Carrier dropdown bug in Drop-Off grid",
+                &mut app.config.postalmate.show_other_activities_settings_button,
+                "Show 'Postal Pro Settings' button on Other Activities tab",
             )
             .changed()
         {
             *changed = true;
         }
+
+        let reset_font = font_semibold(12.0);
+        let reset_w = text_button_width(ui, "Reset Overlay Positions", reset_font.clone(), 12.0);
+        if flat_button(
+            ui,
+            egui::vec2(reset_w, 26.0),
+            "Reset Overlay Positions",
+            reset_font,
+            secondary_button_style(),
+        )
+        .clicked()
+        {
+            app.config.postalmate.hud_offset_x = 0;
+            app.config.postalmate.hud_offset_y = 0;
+            app.config.postalmate.quick_dropoff_offset_x = 0;
+            app.config.postalmate.quick_dropoff_offset_y = 0;
+            *changed = true;
+        }
+
+        ui.add(egui::Separator::default().spacing(8.0));
+        section_heading(ui, "QR HUB \u{2194} POSTALMATE");
+
         if ui
             .checkbox(
                 &mut app.config.postalmate.auto_inject_dropoff,
@@ -411,8 +634,17 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         }
         if ui
             .checkbox(
+                &mut app.config.postalmate.auto_set_ups_carrier,
+                "Auto-set non-1Z QR scans to UPS carrier (auto-confirms warning)",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
+        if ui
+            .checkbox(
                 &mut app.config.postalmate.intercept_qr_in_postalmate,
-                "Auto-intercept Amazon/HR/UNPK QRs scanned inside PostalMate",
+                "Auto-intercept Amazon / HR / UNPK QRs scanned inside PostalMate",
             )
             .changed()
         {
@@ -428,21 +660,30 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
             *changed = true;
         }
 
-        let reset_font = font_semibold(12.0);
-        let reset_w = text_button_width(ui, "Reset Overlay Position", reset_font.clone(), 12.0);
-        if flat_button(
-            ui,
-            egui::vec2(reset_w, 26.0),
-            "Reset Overlay Position",
-            reset_font,
-            secondary_button_style(),
-        )
-        .clicked()
-        {
-            app.config.postalmate.hud_offset_x = 0;
-            app.config.postalmate.hud_offset_y = 0;
-            *changed = true;
-        }
+        ui.add(egui::Separator::default().spacing(8.0));
+        section_heading(ui, "KEYBOARD SHORTCUTS");
+        Frame::new()
+            .fill(GRAY_100)
+            .stroke(Stroke::new(1.0_f32, GRAY_300))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for (keys, desc) in [
+                    ("F3", "Toggle Postal Pro (QR Hub) \u{2194} PostalMate"),
+                    ("Ctrl+Shift+D", "Open Drop-Off (home screen or mid-shipment)"),
+                    ("Ctrl+Enter", "Record & Print immediately (skips email popup)"),
+                    ("Ctrl+Shift+Enter", "Record & show Receipt Options (email)"),
+                    ("Ctrl+Q / Ctrl+R", "PostalMate QR label / Toggle Print vs No Receipt"),
+                    ("Ctrl+D / F2 / F4", "Delete row / Focus scan box / Open Carrier menu"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.add(label(keys, font_semibold(11.5), NAVY));
+                        ui.add(label(format!("\u{2014} {desc}"), font_regular(11.5), TEXT_BODY).wrap());
+                    });
+                }
+            });
     });
 }
 
@@ -638,7 +879,7 @@ fn updates_section(
     if cfg!(windows) {
         let location_text = installer::install_dir()
             .map(|p| format!("Install folder: {}", p.display()))
-            .unwrap_or_else(|| "Install folder: %LOCALAPPDATA%\\QR Hub".to_string());
+            .unwrap_or_else(|| "Install folder: %LOCALAPPDATA%\\PostalPro".to_string());
         ui.add(label(location_text, font_regular(11.0), MUTED).truncate());
     }
 

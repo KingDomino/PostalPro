@@ -1,39 +1,49 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# PostalPro — PostalMate Drop-Off Turbo & QR Hub Integration
+# Postal Pro — PostalMate Companion & QR Hub
 
-Lightweight, external Windows companion suite for **PostalMate (`PM_Win.exe`)** Drop-Off screens (`TFormDropOff`) and **QR Hub** (`qr-hub/`). No DLL injection, no modifications to PostalMate binaries.
+Native Windows companion for **PostalMate (`PM_Win.exe`)** combining Drop-Off automation, mid-shipment Quick Drop-Off, built-in **QR Hub** (Amazon Return / Happy Return / UNPK / UPS `1Z` scanning + silent 4" × 6" thermal label printing), Windows system tray mode, and SHA-256 verified **GitHub Releases** auto-updates.
 
-See [SPEC.md](SPEC.md) for the complete architecture audit, verified Win32 findings, merged Rust QR Hub + PostalMate design, and Phase 2–4 roadmap.
+No DLL injection, no modifications to PostalMate binaries, and zero external runtime dependencies.
 
-- **Docked Drop-Off Overlay Bar (`WS_EX_NOACTIVATE`)**: Automatically attaches cleanly to PostalMate's Drop-Off footer without ever stealing focus from the tracking scan input. Automatically hides when you switch apps or when a PostalMate modal opens.
+## Features
+
+- **Resilient PostalMate Tracking**: Timeout-safe Win32 queries (`SendMessageTimeoutW` + `IsHungAppWindow`), multi-PID active window discovery, and automatic keyboard/event hook recovery whenever PostalMate closes and re-opens.
+- **Built-in QR Hub & Direct Injection**:
+  - Auto-intercepts Amazon (`AFNLFBF|`, `AFNLF|`), Happy Returns (`HR|`), and `UNPK-` QR codes scanned directly inside PostalMate's Drop-Off scan box before PostalMate's 70-character limit truncates them.
+  - Prints 4" × 6" thermal labels directly via Win32 GDI with zero print dialogs and injects the extracted RMA/tracking straight into PostalMate (with clipboard backup).
+  - Press **`F3`** anywhere in PostalMate to open Postal Pro (QR Hub) for `1Z...` phone QRs, reprints, or settings — press **`F3`** again to jump straight back to PostalMate.
+- **Windows System Tray Mode**: Starts quietly in the system tray and hides to tray when closed, keeping PostalMate shortcuts, overlays, and QR interception running uninterrupted. Right-click the tray icon for quick toggles, Settings, Updates, Diagnostic Log, or Exit.
+- **Docked Drop-Off Overlay Bar (`WS_EX_NOACTIVATE`)**: Attaches cleanly to PostalMate's Drop-Off footer without stealing focus; hides automatically when switching apps or when a modal opens.
 - **Mid-Shipment Quick Drop-Off Button (`WS_EX_NOACTIVATE`)**: Floating, draggable **Drop-Off** button docked in the empty left gray margin of active PostalMate shipping screens so you can record drop-offs without canceling an in-progress shipment.
-- **Full Keyboard Shortcuts** (active only when PostalMate is focused):
-  - `Ctrl+Enter` — **Record & Print Immediately** (auto-skips the email receipt prompt)
-  - `Ctrl+Shift+Enter` — **Record + Email** (explicitly allows the email receipt prompt for that transaction)
-  - `Ctrl+Q` — **Print QR code label**
-  - `Ctrl+R` — **Toggle Yes/No Receipt** (keeps focus in the tracking box)
+- **Keyboard Shortcuts** (active only when PostalMate is focused):
+  - `F3` — **Toggle Postal Pro (QR Hub) ↔ PostalMate**
+  - `Ctrl+Enter` — **Record & Print Immediately** (auto-skips the Receipt Options email popup)
+  - `Ctrl+Shift+Enter` — **Record + Email** (explicitly shows Receipt Options for that transaction)
+  - `Ctrl+Q` — **PostalMate native Print QR code label**
+  - `Ctrl+R` — **Toggle Print / No Receipt** (keeps focus in the tracking box)
   - `Ctrl+D` — **Delete selected row**
   - `F2` or `Ctrl+L` — **Focus tracking number scan box**
-  - `F4` — **Open carrier dropdown cleanly**
+  - `F4` — **Open Carrier dropdown on active row**
   - `Esc` — **Close Drop-Off screen** (only when no modal/dropdown is open)
   - `Ctrl+Shift+D` *(on PostalMate home screen or mid-shipment)* — **Jump straight into Drop-Off without canceling your current shipment**
-- **Auto-Suppress Email Receipt Popup**: Watches via `SetWinEventHook` for PostalMate's email receipt dialog and automatically skips/prints it unless you pressed `Ctrl+Shift+Enter` or clicked **Record + Email**. Never auto-dismisses carrier errors, warnings, or QR prompts.
-- **1-Click Carrier Dropdown Fix**: Works around Delphi `TDBGrid`'s multi-click picklist focus bug so clicking the carrier column opens the dropdown on a single click.
+  - `Y` / `N` *(in Postal Pro prompt)* — **Confirm Customer Packed / Happy Return prompts**
+- **GitHub Releases Auto-Updater**: Checks `KingDomino/PostalPro` GitHub Releases automatically, verifies SHA-256 against `checksums.txt`, atomically self-replaces `%LOCALAPPDATA%\PostalPro\PostalPro.exe`, restarts cleanly, and displays **"What's New?"** release notes.
 
-- **`qr-hub/`** — Merged native Rust application (`eframe`/`egui` + Win32 `windows 0.58`) combining QR Hub's 4" x 6" silent thermal QR printing with direct PostalMate Drop-Off injection, streaming return-QR interception, bidirectional `F3` toggling, `Receipt Options` (`TFormPMReceiptPrintConfirm`) auto-skip, 1-click `TDBGrid` Carrier dropdown fix, and docked `WS_EX_NOACTIVATE` HUD bar.
-- **`src/` + `build.ps1`** — Standalone zero-dependency C# (.NET Framework 4.8) Drop-Off Turbo prototype (`PostalPro.exe`).
-- **`SPEC.md`** — Full technical specification & future roadmap.
+## Build & Run
 
-## Drop-Off Shortcuts (Active Only When PostalMate Is Focused)
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
 
-- `F3` — Toggle between PostalMate and QR Hub (re-press `F3` in QR Hub to jump back to PostalMate)
-- `Ctrl+Enter` — **Record & Print Immediately** (auto-skips `Receipt Options` email popup)
-- `Ctrl+Shift+Enter` — **Record + Email** (explicitly shows `Receipt Options`)
-- `Ctrl+Q` — **Print QR code label** (PostalMate native QR menu)
-- `Ctrl+R` — **Toggle Yes/No Receipt** (keeps focus in the tracking box)
-- `Ctrl+D` — **Delete selected row**
-- `F2` or `Ctrl+L` — **Focus tracking number scan box**
-- `F4` — **Open carrier dropdown on active row**
-- `Esc` — **Close Drop-Off screen** (when no modal/dropdown is open)
-- `Ctrl+Shift+D` *(on PostalMate main screen)* — **Jump straight into Drop-Off**
+This runs the full Rust test suite and builds:
+
+```text
+dist\PostalPro.exe
+```
+
+### Command-Line Flags
+- `--portable` — Run in place without self-installing to `%LOCALAPPDATA%\PostalPro\`.
+- `--show` — Open the Postal Pro window immediately instead of starting hidden in the tray.
+- `--install` — Force self-installation to `%LOCALAPPDATA%\PostalPro\` and refresh shortcuts.
+- `--uninstall` (add `--quiet` to skip prompts) — Uninstall while preserving `%APPDATA%\PostalPro\config.json`.
