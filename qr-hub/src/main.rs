@@ -114,7 +114,11 @@ fn main() -> eframe::Result<()> {
     let flags = parse_cli_flags(std::env::args().skip(1));
 
     #[cfg(windows)]
-    if !flags.uninstall && !flags.just_updated && !flags.just_installed && is_another_instance_running()
+    if !flags.uninstall
+        && !flags.just_updated
+        && !flags.just_installed
+        && !installer::should_self_install_upgrade(flags)
+        && is_another_instance_running()
     {
         show_already_running_notice();
         return Ok(());

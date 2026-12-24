@@ -17,18 +17,19 @@ use windows::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, PostMessageW, RegisterClassExW,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
+    DestroyMenu, DestroyWindow, GetCursorPos, PostMessageW, RegisterClassExW,
     RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, HICON,
     ICONINFO, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::icon::render_icon_rgba;
 use crate::wide::to_wide_null;
 
 const WM_TRAYICON: u32 = WM_APP + 0x20;
+pub const WM_POSTALPRO_GRACEFUL_EXIT: u32 = WM_APP + 0x21;
 const TRAY_ICON_ID: u32 = 1;
 
 const IDM_STATUS: usize = 1001;
@@ -324,6 +325,17 @@ unsafe extern "system" fn tray_wnd_proc(
         return LRESULT(0);
     }
 
+    if msg == WM_POSTALPRO_GRACEFUL_EXIT {
+        TRAY_RT.with(|cell| {
+            if let Ok(mut borrow) = cell.try_borrow_mut() {
+                if let Some(rt) = borrow.as_mut() {
+                    rt.pending_actions.push(TrayAction::Exit);
+                }
+            }
+        });
+        return LRESULT(0);
+    }
+
     if msg == WM_TRAYICON {
         let ev = (lparam.0 & 0xFFFF) as u32;
         if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
@@ -378,7 +390,12 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayAct
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
 
     append_item(
-        MF_STRING | if state.enabled { MF_CHECKED } else { MF_UNCHECKED },
+        MF_STRING
+            | if state.enabled {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            },
         IDM_TOGGLE_ENABLED,
         "Enable PostalMate Integration",
     );

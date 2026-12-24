@@ -238,6 +238,11 @@ impl ScannerApp {
         let print_worker = PrintWorker::spawn(Some(Arc::clone(&repaint_cb)));
         let update_worker = UpdateWorker::spawn(Some(Arc::clone(&repaint_cb)));
         let postalmate = PostalMateHandle::spawn(config.postalmate.clone(), Some(repaint_cb));
+        if just_updated {
+            postalmate.send(PostalMateCommand::NotifyUpdated {
+                version: CURRENT_VERSION.to_string(),
+            });
+        }
 
         print_worker.refresh_printers();
         // Queue the changelog first: the worker is serial and the check waits 1 s.
@@ -459,8 +464,9 @@ impl ScannerApp {
 
     pub(super) fn save_config_now(&mut self) {
         if self.config_dirty_at.take().is_some() {
-            self.postalmate
-                .send(PostalMateCommand::UpdateConfig(self.config.postalmate.clone()));
+            self.postalmate.send(PostalMateCommand::UpdateConfig(
+                self.config.postalmate.clone(),
+            ));
             match self.config.save() {
                 Ok(_) => self.config_error = None,
                 Err(err) => {
@@ -692,8 +698,9 @@ impl ScannerApp {
             UpdateEvent::UpToDate { .. } => {
                 self.update_phase = UpdatePhase::UpToDate;
                 self.available_update = None;
-                self.postalmate
-                    .send(PostalMateCommand::SetUpdateBanner(UpdateBannerVisual::Hidden));
+                self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                    UpdateBannerVisual::Hidden,
+                ));
             }
             UpdateEvent::Available(update) => {
                 self.update_phase = UpdatePhase::Available;

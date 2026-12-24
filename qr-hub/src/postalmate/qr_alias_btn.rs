@@ -525,31 +525,20 @@ unsafe extern "system" fn qr_alias_btn_wnd_proc(
     }
 }
 
-unsafe fn paint_mini_qr_icon(
-    dc: windows::Win32::Graphics::Gdi::HDC,
-    ox: i32,
-    oy: i32,
-    color: u32,
-) {
+unsafe fn paint_mini_qr_icon(dc: windows::Win32::Graphics::Gdi::HDC, ox: i32, oy: i32, color: u32) {
     // 7x7 crisp QR pattern at 2px per module (14x14 px total):
     // three 3x3 finder rings + bottom-right data modules.
     const PATTERN: [u8; 7] = [
-        0b1110111,
-        0b1010101,
-        0b1110111,
-        0b0000000,
-        0b1110101,
-        0b1010010,
-        0b1110101,
+        0b1110111, 0b1010101, 0b1110111, 0b0000000, 0b1110101, 0b1010010, 0b1110101,
     ];
     let brush = CreateSolidBrush(COLORREF(color));
     for (row, &bits) in PATTERN.iter().enumerate() {
         for col in 0..7 {
             if (bits & (1 << (6 - col))) != 0 {
                 let r = RECT {
-                    left: ox + (col as i32) * 2,
+                    left: ox + col * 2,
                     top: oy + (row as i32) * 2,
-                    right: ox + (col as i32) * 2 + 2,
+                    right: ox + col * 2 + 2,
                     bottom: oy + (row as i32) * 2 + 2,
                 };
                 FillRect(dc, &r, brush);
@@ -659,7 +648,8 @@ mod tests {
 
     #[test]
     fn qr_alias_btn_show_paint_and_hide_does_not_panic() {
-        let btn = QrAliasButtonWindow::create().expect("QrAliasButtonWindow::create should succeed");
+        let btn =
+            QrAliasButtonWindow::create().expect("QrAliasButtonWindow::create should succeed");
         update_qr_alias_btn(-2000, -2000, 262, 36);
         update_qr_alias_btn(-2000, -2000, 280, 40);
         hide_qr_alias_btn();

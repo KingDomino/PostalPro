@@ -520,7 +520,8 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
     } else {
         "PostalMate: Waiting for PM_Win.exe"
     };
-    let status_color = if app.config.postalmate.enabled && app.postalmate_status.postalmate_running {
+    let status_color = if app.config.postalmate.enabled && app.postalmate_status.postalmate_running
+    {
         GREEN
     } else {
         MUTED
@@ -542,7 +543,14 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         } else {
             MUTED
         };
-    ui.add(label(pmtools_status_text, font_semibold(12.0), pmtools_status_color).wrap());
+    ui.add(
+        label(
+            pmtools_status_text,
+            font_semibold(12.0),
+            pmtools_status_color,
+        )
+        .wrap(),
+    );
 
     if ui
         .checkbox(
@@ -698,14 +706,25 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 for (keys, desc) in [
                     ("F3", "Toggle Postal Pro (QR Hub) \u{2194} PostalMate"),
-                    ("Ctrl+Enter", "Record & Print immediately (skips email popup)"),
+                    (
+                        "Ctrl+Enter",
+                        "Record & Print immediately (skips email popup)",
+                    ),
                     ("Ctrl+Shift+Enter", "Record & show Receipt Options (email)"),
-                    ("Ctrl+Q / Ctrl+R", "PostalMate QR label / Toggle Print vs No Receipt"),
-                    ("Ctrl+D / F2 / F4", "Delete row / Focus scan box / Open Carrier menu"),
+                    (
+                        "Ctrl+Q / Ctrl+R",
+                        "PostalMate QR label / Toggle Print vs No Receipt",
+                    ),
+                    (
+                        "Ctrl+D / F2 / F4",
+                        "Delete row / Focus scan box / Open Carrier menu",
+                    ),
                 ] {
                     ui.horizontal(|ui| {
                         ui.add(label(keys, font_semibold(11.5), NAVY));
-                        ui.add(label(format!("\u{2014} {desc}"), font_regular(11.5), TEXT_BODY).wrap());
+                        ui.add(
+                            label(format!("\u{2014} {desc}"), font_regular(11.5), TEXT_BODY).wrap(),
+                        );
                     });
                 }
             });

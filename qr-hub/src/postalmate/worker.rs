@@ -607,6 +607,16 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                         }
                     }
                 }
+                PostalMateCommand::NotifyUpdated { version } => {
+                    if let Some(tray) = &st.tray {
+                        tray.show_balloon(
+                            "Postal Pro Updated",
+                            &format!(
+                                "Now running v{version} in the background. Click the tray icon for Settings."
+                            ),
+                        );
+                    }
+                }
                 PostalMateCommand::SetUpdateBanner(visual) => {
                     st.update_banner_visual = visual;
                 }
@@ -1219,9 +1229,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
     match update_banner_op {
         UpdateBannerOp::None => {}
         UpdateBannerOp::Hide => hide_update_banner(),
-        UpdateBannerOp::Update(ux, uy, uw, uh, vis) => {
-            update_update_banner(ux, uy, uw, uh, vis)
-        }
+        UpdateBannerOp::Update(ux, uy, uw, uh, vis) => update_update_banner(ux, uy, uw, uh, vis),
     }
     match pmtools_btn_op {
         PmToolsBtnOp::None => {}
@@ -1333,10 +1341,10 @@ fn compute_dropoff_update_banner_bounds(
     let min_x = no_receipts_rect
         .map(|r| r.right + 18)
         .unwrap_or(drop_rect.left + 460);
-    let preferred_x = grid_rect
-        .map(|r| (r.right - w).max(min_x))
-        .unwrap_or(min_x);
-    let x = preferred_x.min(drop_rect.right - w - 16).max(drop_rect.left + 16);
+    let preferred_x = grid_rect.map(|r| (r.right - w).max(min_x)).unwrap_or(min_x);
+    let x = preferred_x
+        .min(drop_rect.right - w - 16)
+        .max(drop_rect.left + 16);
     let y = (footer_top - h - 20).max(drop_rect.top + 80);
     (x, y, w, h)
 }
@@ -1390,7 +1398,9 @@ fn compute_update_banner_bounds(c: &DropOffControls) -> Option<(i32, i32, i32, i
         } else {
             drop_rect.bottom - 108
         };
-        let grid_rect = (c.grid != 0).then(|| get_window_rect(hwnd(c.grid))).flatten();
+        let grid_rect = (c.grid != 0)
+            .then(|| get_window_rect(hwnd(c.grid)))
+            .flatten();
         let no_rec_rect = (c.no_receipts_checkbox != 0)
             .then(|| get_window_rect(hwnd(c.no_receipts_checkbox)))
             .flatten();
@@ -1549,7 +1559,10 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
             let swallow_up = WORKER.with(|cell| {
                 cell.try_borrow()
                     .ok()
-                    .and_then(|b| b.as_ref().map(|st| st.capturing_qr_stream && !is_modifier_vk(vk)))
+                    .and_then(|b| {
+                        b.as_ref()
+                            .map(|st| st.capturing_qr_stream && !is_modifier_vk(vk))
+                    })
                     .unwrap_or(false)
             });
             if swallow_up {
@@ -1629,20 +1642,14 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                 // F3 ONLY summons QR Hub when on PostalMate's Drop-Off screen!
                 if !ctrl && !shift && !alt && vk == VK_F3.0 {
                     st.reset_qr_shadow();
-                    st.summon_main_window(
-                        PostalMateEvent::SummonQrHub,
-                        Some("QR Hub opened (F3)"),
-                    );
+                    st.summon_main_window(PostalMateEvent::SummonQrHub, Some("QR Hub opened (F3)"));
                     return true;
                 }
 
                 if !st.bridge.has_open_modal_over_dropoff() {
                     // Shadow printable keystrokes in TrackingEdit to detect unambiguous QR prefixes
                     // (AFNLF / UNPK- / HR|) at char 3-5 BEFORE PostalMate's 70-char limit!
-                    if !ctrl
-                        && !alt
-                        && !is_modifier_vk(vk)
-                        && st.bridge.is_tracking_edit_focused()
+                    if !ctrl && !alt && !is_modifier_vk(vk) && st.bridge.is_tracking_edit_focused()
                     {
                         if vk == VK_BACK.0 || vk == VK_DELETE.0 {
                             if vk == VK_BACK.0 {
@@ -1652,16 +1659,13 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                         } else if vk == VK_RETURN.0 {
                             st.reset_qr_shadow();
                             if st.config.intercept_qr_in_postalmate {
-                                if let Some(raw_payload) =
-                                    st.bridge.try_intercept_tracking_enter()
+                                if let Some(raw_payload) = st.bridge.try_intercept_tracking_enter()
                                 {
                                     log_pm(&format!(
                                         "enter-intercepted QR (len={})",
                                         raw_payload.len()
                                     ));
-                                    st.set_hud_msg(
-                                        "QR detected -> printing & injecting RMA...",
-                                    );
+                                    st.set_hud_msg("QR detected -> printing & injecting RMA...");
                                     st.emit(PostalMateEvent::InterceptedQrScan { raw_payload });
                                     return true;
                                 }
@@ -1749,13 +1753,16 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
                     }
 
                     // Esc -> Close Drop-Off screen (only if no dropdown is open)
-                    if !ctrl && !shift && !alt && vk == VK_ESCAPE.0 {
-                        if !is_grid_popup_open(st.bridge.current.process_id) {
-                            if let Some(m) = st.bridge.trigger_close() {
-                                st.set_hud_msg(m);
-                            }
-                            return true;
+                    if !ctrl
+                        && !shift
+                        && !alt
+                        && vk == VK_ESCAPE.0
+                        && !is_grid_popup_open(st.bridge.current.process_id)
+                    {
+                        if let Some(m) = st.bridge.trigger_close() {
+                            st.set_hud_msg(m);
                         }
+                        return true;
                     }
                 }
             }

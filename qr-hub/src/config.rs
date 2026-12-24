@@ -175,7 +175,12 @@ impl AppConfig {
             .filter(|p| p.exists())
             .or(legacy_oldest.as_deref());
         let mut loaded = Self::load_with_fallback(primary.as_deref(), fallback);
-        if loaded.config.github_repo.trim().eq_ignore_ascii_case(LEGACY_QR_HUB_REPO) {
+        if loaded
+            .config
+            .github_repo
+            .trim()
+            .eq_ignore_ascii_case(LEGACY_QR_HUB_REPO)
+        {
             loaded.config.github_repo = DEFAULT_GITHUB_REPO.to_string();
         }
         loaded

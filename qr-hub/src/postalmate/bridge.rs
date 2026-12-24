@@ -782,7 +782,10 @@ impl PostalMateBridge {
     /// `"Show only records for this customer"` checkbox is not already checked, checks it
     /// once so previous recipients for the selected customer appear immediately, while still
     /// allowing the user to uncheck it freely during the visit.
-    pub fn check_and_handle_ship_to_filter(&mut self, cfg: &PostalMateConfig) -> Option<&'static str> {
+    pub fn check_and_handle_ship_to_filter(
+        &mut self,
+        cfg: &PostalMateConfig,
+    ) -> Option<&'static str> {
         if !cfg.auto_check_ship_to_customer_only || self.current.process_id == 0 {
             self.ship_to_form_hwnd = 0;
             self.ship_to_entered_at = None;
@@ -1360,12 +1363,9 @@ pub fn focus_control(target_window: HWND, control: HWND) {
 
 pub fn find_window_by_title(title: &str) -> Option<HWND> {
     let cur_pid = std::process::id();
-    for h in enum_process_top_windows(cur_pid, false) {
-        if get_window_text_local(h).trim() == title {
-            return Some(h);
-        }
-    }
-    None
+    enum_process_top_windows(cur_pid, false)
+        .into_iter()
+        .find(|&h| get_window_text_local(h).trim() == title)
 }
 
 fn find_all_postalmate_pids() -> Vec<u32> {
@@ -2077,11 +2077,13 @@ fn set_active_row_carrier_to_ups(
 
     // If the popup closed without triggering validation yet, focus TrackingEdit to commit the
     // cell and check once more for the Confirm dialog.
-    if !confirmed && unsafe { IsWindowEnabled(drop_hwnd).as_bool() } {
-        if !tracking_edit_hwnd.0.is_null() && unsafe { IsWindow(tracking_edit_hwnd).as_bool() } {
-            focus_control(drop_hwnd, tracking_edit_hwnd);
-            confirmed = wait_and_accept_ups_confirm_dialog(pm_pid, drop_hwnd, 600);
-        }
+    if !confirmed
+        && unsafe { IsWindowEnabled(drop_hwnd).as_bool() }
+        && !tracking_edit_hwnd.0.is_null()
+        && unsafe { IsWindow(tracking_edit_hwnd).as_bool() }
+    {
+        focus_control(drop_hwnd, tracking_edit_hwnd);
+        confirmed = wait_and_accept_ups_confirm_dialog(pm_pid, drop_hwnd, 600);
     }
     log_bridge(&format!("auto_ups: done confirmed={confirmed}"));
 
@@ -2451,7 +2453,13 @@ fn enum_child_windows(parent: HWND) -> Vec<HWND> {
         BOOL(1)
     }
     let mut out = Vec::new();
-    let _ = unsafe { EnumChildWindows(parent, Some(cb), LPARAM((&mut out as *mut Vec<HWND>) as isize)) };
+    let _ = unsafe {
+        EnumChildWindows(
+            parent,
+            Some(cb),
+            LPARAM((&mut out as *mut Vec<HWND>) as isize),
+        )
+    };
     out
 }
 
@@ -2539,16 +2547,26 @@ mod tests {
     #[test]
     fn open_dropoff_only_allowed_from_home_screen_never_mid_shipment() {
         // Home screen visible, no shipment open, no modal -> allowed
-        assert!(can_open_dropoff_from_home(false, true, 0x1000, false, false));
+        assert!(can_open_dropoff_from_home(
+            false, true, 0x1000, false, false
+        ));
 
         // Mid-shipment (TFormMainShip hidden, shipping form visible) -> forbidden
-        assert!(!can_open_dropoff_from_home(false, false, 0x1000, true, false));
+        assert!(!can_open_dropoff_from_home(
+            false, false, 0x1000, true, false
+        ));
         // Even if TFormMainShip were visible while a shipping form is open -> forbidden
-        assert!(!can_open_dropoff_from_home(false, true, 0x1000, true, false));
+        assert!(!can_open_dropoff_from_home(
+            false, true, 0x1000, true, false
+        ));
         // Modal open over home screen -> forbidden
-        assert!(!can_open_dropoff_from_home(false, true, 0x1000, false, true));
+        assert!(!can_open_dropoff_from_home(
+            false, true, 0x1000, false, true
+        ));
         // Already on Drop-Off or no main window -> forbidden
-        assert!(!can_open_dropoff_from_home(true, true, 0x1000, false, false));
+        assert!(!can_open_dropoff_from_home(
+            true, true, 0x1000, false, false
+        ));
         assert!(!can_open_dropoff_from_home(false, true, 0, false, false));
     }
 }

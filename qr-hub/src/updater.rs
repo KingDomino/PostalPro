@@ -16,6 +16,10 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Embedded release notes for the current version, used as an offline fallback for "What's New?".
 pub const CURRENT_CHANGELOG: &str = "\
+- Re-downloading Postal Pro from the website now automatically stops any running older copy (including v0.1.0), replaces the installed executable in place, and relaunches cleanly\n\
+- Added graceful shutdown signaling between Postal Pro upgrades to clean up tray icons immediately";
+
+const CHANGELOG_0_1_1: &str = "\
 - Added a compact green Postal Pro Update Available banner inside PostalMate (below the shipping buttons beside Settings on Home, and across all PostalMate screens) for one-click update and admin relaunch\n\
 - Added automatic periodic background update checks while running in the system tray\n\
 - Removed mid-shipment Drop-Off launcher to keep active PostalMate shipments completely untouched";
@@ -64,7 +68,8 @@ const CHANGELOG_2_0_2: &str = "\
 
 /// Embedded release notes by version (newest first), used offline and when a release tag is not yet published.
 pub const EMBEDDED_CHANGELOGS: &[(&str, &str)] = &[
-    ("0.1.1", CURRENT_CHANGELOG),
+    ("0.1.2", CURRENT_CHANGELOG),
+    ("0.1.1", CHANGELOG_0_1_1),
     ("0.1.0", CHANGELOG_0_1_0),
     ("2.1.2", CHANGELOG_2_1_2),
     ("2.1.1", CHANGELOG_2_1_1),
@@ -847,6 +852,236 @@ fn run_fetch_changelog(
 ) {
 }
 
+/// Builds the hidden PowerShell 5.1 command that waits briefly for the exiting Postal Pro
+/// process to release its mutex and old binary, then launches the updated executable via
+/// `-Verb RunAs` (prompting Windows UAC for Administrator privileges when executed from
+/// the user's non-elevated `explorer.exe` shell token).
+#[cfg(any(test, all(windows, feature = "online-updater")))]
+fn build_unelevated_runas_ps_command(exe_path: &Path, args: &[&str]) -> String {
+    let escaped_exe = exe_path.to_string_lossy().replace('\'', "''");
+    if args.is_empty() {
+        format!(
+            "Start-Sleep -Milliseconds 600; Start-Process -FilePath '{escaped_exe}' -Verb RunAs"
+        )
+    } else {
+        let escaped_args: Vec<String> = args
+            .iter()
+            .map(|a| format!("'{}'", a.replace('\'', "''")))
+            .collect();
+        format!(
+            "Start-Sleep -Milliseconds 600; Start-Process -FilePath '{escaped_exe}' -ArgumentList @({}) -Verb RunAs",
+            escaped_args.join(",")
+        )
+    }
+}
+
+/// Relaunches the newly replaced `PostalPro.exe` so Windows prompts the user for
+/// Administrator privileges (UAC) again after the old instance exits.
+#[cfg(all(windows, feature = "online-updater"))]
+fn relaunch_after_update(exe_path: &Path, args: &[&str]) -> Result<(), String> {
+    // Primary path (when currently elevated): spawn a hidden Medium-IL PowerShell helper
+    // using `explorer.exe`'s non-elevated shell token so `Start-Process -Verb RunAs`
+    // genuinely triggers Windows' UAC Administrator consent prompt after our process exits.
+    if spawn_unelevated_runas_relaunch(exe_path, args).is_ok() {
+        return Ok(());
+    }
+
+    // Fallback 1 (e.g. non-elevated dev run or no Explorer shell): ShellExecuteW("runas").
+    if spawn_shell_execute_runas(exe_path, args).is_ok() {
+        return Ok(());
+    }
+
+    // Fallback 2: direct spawn.
+    std::process::Command::new(exe_path)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(all(windows, feature = "online-updater"))]
+fn spawn_unelevated_runas_relaunch(exe_path: &Path, args: &[&str]) -> Result<(), String> {
+    use std::mem::{size_of, zeroed};
+
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, DuplicateTokenEx, LookupPrivilegeValueW, SecurityImpersonation,
+        TokenPrimary, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{
+        CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
+        CREATE_NO_WINDOW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION,
+        STARTUPINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+    use crate::wide::to_wide_null;
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0 .0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    unsafe {
+        // Best-effort: enable SeImpersonatePrivilege on our current token (already present on Admin).
+        let mut cur_tok = HANDLE::default();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut cur_tok,
+        )
+        .is_ok()
+        {
+            let _cur_guard = HandleGuard(cur_tok);
+            let priv_name = to_wide_null("SeImpersonatePrivilege");
+            let mut luid = LUID::default();
+            if LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(priv_name.as_ptr()), &mut luid).is_ok()
+            {
+                let tp = TOKEN_PRIVILEGES {
+                    PrivilegeCount: 1,
+                    Privileges: [LUID_AND_ATTRIBUTES {
+                        Luid: luid,
+                        Attributes: SE_PRIVILEGE_ENABLED,
+                    }],
+                };
+                let _ = AdjustTokenPrivileges(cur_tok, false, Some(&tp), 0, None, None);
+            }
+        }
+
+        let shell_hwnd = GetShellWindow();
+        if shell_hwnd.0.is_null() {
+            return Err("No desktop shell window available".to_string());
+        }
+        let mut shell_pid: u32 = 0;
+        GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
+        if shell_pid == 0 {
+            return Err("Could not resolve shell PID".to_string());
+        }
+
+        let shell_proc = OpenProcess(PROCESS_QUERY_INFORMATION, false, shell_pid)
+            .map_err(|e| format!("OpenProcess(shell) failed: {e}"))?;
+        let _proc_guard = HandleGuard(shell_proc);
+
+        let mut shell_tok = HANDLE::default();
+        OpenProcessToken(shell_proc, TOKEN_DUPLICATE | TOKEN_QUERY, &mut shell_tok)
+            .map_err(|e| format!("OpenProcessToken(shell) failed: {e}"))?;
+        let _tok_guard = HandleGuard(shell_tok);
+
+        let mut primary_tok = HANDLE::default();
+        DuplicateTokenEx(
+            shell_tok,
+            TOKEN_ASSIGN_PRIMARY
+                | TOKEN_DUPLICATE
+                | TOKEN_QUERY
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ADJUST_SESSIONID,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary_tok,
+        )
+        .map_err(|e| format!("DuplicateTokenEx failed: {e}"))?;
+        let _primary_guard = HandleGuard(primary_tok);
+
+        let ps_exe = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let ps_cmd = build_unelevated_runas_ps_command(exe_path, args);
+        let full_cmdline = format!(
+            "\"{}\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \"{}\"",
+            ps_exe.display(),
+            ps_cmd
+        );
+
+        let app_w = to_wide_null(ps_exe.as_os_str());
+        let mut cmd_w = to_wide_null(&full_cmdline);
+        let work_dir_w = exe_path.parent().map(|p| to_wide_null(p.as_os_str()));
+        let work_dir_ptr = work_dir_w
+            .as_ref()
+            .map(|v| PCWSTR(v.as_ptr()))
+            .unwrap_or(PCWSTR::null());
+
+        let mut si: STARTUPINFOW = zeroed();
+        si.cb = size_of::<STARTUPINFOW>() as u32;
+        let mut pi: PROCESS_INFORMATION = zeroed();
+
+        CreateProcessWithTokenW(
+            primary_tok,
+            LOGON_WITH_PROFILE,
+            PCWSTR(app_w.as_ptr()),
+            PWSTR(cmd_w.as_mut_ptr()),
+            CREATE_NO_WINDOW,
+            None,
+            work_dir_ptr,
+            &si,
+            &mut pi,
+        )
+        .map_err(|e| format!("CreateProcessWithTokenW failed: {e}"))?;
+
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+        Ok(())
+    }
+}
+
+#[cfg(all(windows, feature = "online-updater"))]
+fn spawn_shell_execute_runas(exe_path: &Path, args: &[&str]) -> Result<(), String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    use crate::wide::to_wide_null;
+
+    let verb_w = to_wide_null("runas");
+    let exe_w = to_wide_null(exe_path.as_os_str());
+    let args_joined = args.join(" ");
+    let args_w = to_wide_null(&args_joined);
+    let dir_w = exe_path.parent().map(|p| to_wide_null(p.as_os_str()));
+    let dir_ptr = dir_w
+        .as_ref()
+        .map(|v| PCWSTR(v.as_ptr()))
+        .unwrap_or(PCWSTR::null());
+
+    let hinst = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(args_w.as_ptr()),
+            dir_ptr,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (hinst.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "ShellExecuteW(runas) failed (code {})",
+            hinst.0 as isize
+        ))
+    }
+}
+
+#[cfg(all(not(windows), feature = "online-updater"))]
+fn relaunch_after_update(exe_path: &Path, args: &[&str]) -> Result<(), String> {
+    std::process::Command::new(exe_path)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1078,9 +1313,9 @@ mod tests {
             &["--just-updated"],
         );
         assert!(cmd.contains("Start-Sleep -Milliseconds 600;"));
-        assert!(cmd.contains(
-            r"-FilePath 'C:\Users\O''Brien\AppData\Local\PostalPro\PostalPro.exe'"
-        ));
+        assert!(
+            cmd.contains(r"-FilePath 'C:\Users\O''Brien\AppData\Local\PostalPro\PostalPro.exe'")
+        );
         assert!(cmd.contains("-ArgumentList @('--just-updated') -Verb RunAs"));
 
         let multi = build_unelevated_runas_ps_command(
@@ -1089,228 +1324,4 @@ mod tests {
         );
         assert!(multi.contains("-ArgumentList @('--just-updated','--portable') -Verb RunAs"));
     }
-}
-
-/// Builds the hidden PowerShell 5.1 command that waits briefly for the exiting Postal Pro
-/// process to release its mutex and old binary, then launches the updated executable via
-/// `-Verb RunAs` (prompting Windows UAC for Administrator privileges when executed from
-/// the user's non-elevated `explorer.exe` shell token).
-fn build_unelevated_runas_ps_command(exe_path: &Path, args: &[&str]) -> String {
-    let escaped_exe = exe_path.to_string_lossy().replace('\'', "''");
-    if args.is_empty() {
-        format!("Start-Sleep -Milliseconds 600; Start-Process -FilePath '{escaped_exe}' -Verb RunAs")
-    } else {
-        let escaped_args: Vec<String> = args
-            .iter()
-            .map(|a| format!("'{}'", a.replace('\'', "''")))
-            .collect();
-        format!(
-            "Start-Sleep -Milliseconds 600; Start-Process -FilePath '{escaped_exe}' -ArgumentList @({}) -Verb RunAs",
-            escaped_args.join(",")
-        )
-    }
-}
-
-/// Relaunches the newly replaced `PostalPro.exe` so Windows prompts the user for
-/// Administrator privileges (UAC) again after the old instance exits.
-#[cfg(all(windows, feature = "online-updater"))]
-fn relaunch_after_update(exe_path: &Path, args: &[&str]) -> Result<(), String> {
-    // Primary path (when currently elevated): spawn a hidden Medium-IL PowerShell helper
-    // using `explorer.exe`'s non-elevated shell token so `Start-Process -Verb RunAs`
-    // genuinely triggers Windows' UAC Administrator consent prompt after our process exits.
-    if spawn_unelevated_runas_relaunch(exe_path, args).is_ok() {
-        return Ok(());
-    }
-
-    // Fallback 1 (e.g. non-elevated dev run or no Explorer shell): ShellExecuteW("runas").
-    if spawn_shell_execute_runas(exe_path, args).is_ok() {
-        return Ok(());
-    }
-
-    // Fallback 2: direct spawn.
-    std::process::Command::new(exe_path)
-        .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(all(windows, feature = "online-updater"))]
-fn spawn_unelevated_runas_relaunch(exe_path: &Path, args: &[&str]) -> Result<(), String> {
-    use std::mem::{size_of, zeroed};
-
-    use windows::core::{PCWSTR, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
-    use windows::Win32::Security::{
-        AdjustTokenPrivileges, DuplicateTokenEx, LookupPrivilegeValueW, SecurityImpersonation,
-        TokenPrimary, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-        TOKEN_PRIVILEGES, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{
-        CreateProcessWithTokenW, GetCurrentProcess, OpenProcess, OpenProcessToken,
-        CREATE_NO_WINDOW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION,
-        STARTUPINFOW,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
-
-    use crate::wide::to_wide_null;
-
-    struct HandleGuard(HANDLE);
-    impl Drop for HandleGuard {
-        fn drop(&mut self) {
-            if !self.0 .0.is_null() {
-                unsafe {
-                    let _ = CloseHandle(self.0);
-                }
-            }
-        }
-    }
-
-    unsafe {
-        // Best-effort: enable SeImpersonatePrivilege on our current token (already present on Admin).
-        let mut cur_tok = HANDLE::default();
-        if OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-            &mut cur_tok,
-        )
-        .is_ok()
-        {
-            let _cur_guard = HandleGuard(cur_tok);
-            let priv_name = to_wide_null("SeImpersonatePrivilege");
-            let mut luid = LUID::default();
-            if LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(priv_name.as_ptr()), &mut luid).is_ok()
-            {
-                let tp = TOKEN_PRIVILEGES {
-                    PrivilegeCount: 1,
-                    Privileges: [LUID_AND_ATTRIBUTES {
-                        Luid: luid,
-                        Attributes: SE_PRIVILEGE_ENABLED,
-                    }],
-                };
-                let _ = AdjustTokenPrivileges(cur_tok, false, Some(&tp), 0, None, None);
-            }
-        }
-
-        let shell_hwnd = GetShellWindow();
-        if shell_hwnd.0.is_null() {
-            return Err("No desktop shell window available".to_string());
-        }
-        let mut shell_pid: u32 = 0;
-        GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
-        if shell_pid == 0 {
-            return Err("Could not resolve shell PID".to_string());
-        }
-
-        let shell_proc = OpenProcess(PROCESS_QUERY_INFORMATION, false, shell_pid)
-            .map_err(|e| format!("OpenProcess(shell) failed: {e}"))?;
-        let _proc_guard = HandleGuard(shell_proc);
-
-        let mut shell_tok = HANDLE::default();
-        OpenProcessToken(shell_proc, TOKEN_DUPLICATE | TOKEN_QUERY, &mut shell_tok)
-            .map_err(|e| format!("OpenProcessToken(shell) failed: {e}"))?;
-        let _tok_guard = HandleGuard(shell_tok);
-
-        let mut primary_tok = HANDLE::default();
-        DuplicateTokenEx(
-            shell_tok,
-            TOKEN_ASSIGN_PRIMARY
-                | TOKEN_DUPLICATE
-                | TOKEN_QUERY
-                | TOKEN_ADJUST_DEFAULT
-                | TOKEN_ADJUST_SESSIONID,
-            None,
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut primary_tok,
-        )
-        .map_err(|e| format!("DuplicateTokenEx failed: {e}"))?;
-        let _primary_guard = HandleGuard(primary_tok);
-
-        let ps_exe = std::env::var_os("SystemRoot")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let ps_cmd = build_unelevated_runas_ps_command(exe_path, args);
-        let full_cmdline = format!(
-            "\"{}\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \"{}\"",
-            ps_exe.display(),
-            ps_cmd
-        );
-
-        let app_w = to_wide_null(ps_exe.as_os_str());
-        let mut cmd_w = to_wide_null(&full_cmdline);
-        let work_dir_w = exe_path.parent().map(|p| to_wide_null(p.as_os_str()));
-        let work_dir_ptr = work_dir_w
-            .as_ref()
-            .map(|v| PCWSTR(v.as_ptr()))
-            .unwrap_or(PCWSTR::null());
-
-        let mut si: STARTUPINFOW = zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = zeroed();
-
-        CreateProcessWithTokenW(
-            primary_tok,
-            LOGON_WITH_PROFILE,
-            PCWSTR(app_w.as_ptr()),
-            PWSTR(cmd_w.as_mut_ptr()),
-            CREATE_NO_WINDOW,
-            None,
-            work_dir_ptr,
-            &si,
-            &mut pi,
-        )
-        .map_err(|e| format!("CreateProcessWithTokenW failed: {e}"))?;
-
-        let _ = CloseHandle(pi.hThread);
-        let _ = CloseHandle(pi.hProcess);
-        Ok(())
-    }
-}
-
-#[cfg(all(windows, feature = "online-updater"))]
-fn spawn_shell_execute_runas(exe_path: &Path, args: &[&str]) -> Result<(), String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    use crate::wide::to_wide_null;
-
-    let verb_w = to_wide_null("runas");
-    let exe_w = to_wide_null(exe_path.as_os_str());
-    let args_joined = args.join(" ");
-    let args_w = to_wide_null(&args_joined);
-    let dir_w = exe_path.parent().map(|p| to_wide_null(p.as_os_str()));
-    let dir_ptr = dir_w
-        .as_ref()
-        .map(|v| PCWSTR(v.as_ptr()))
-        .unwrap_or(PCWSTR::null());
-
-    let hinst = unsafe {
-        ShellExecuteW(
-            HWND::default(),
-            PCWSTR(verb_w.as_ptr()),
-            PCWSTR(exe_w.as_ptr()),
-            PCWSTR(args_w.as_ptr()),
-            dir_ptr,
-            SW_SHOWNORMAL,
-        )
-    };
-    if (hinst.0 as isize) > 32 {
-        Ok(())
-    } else {
-        Err(format!("ShellExecuteW(runas) failed (code {})", hinst.0 as isize))
-    }
-}
-
-#[cfg(all(not(windows), feature = "online-updater"))]
-fn relaunch_after_update(exe_path: &Path, args: &[&str]) -> Result<(), String> {
-    std::process::Command::new(exe_path)
-        .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }

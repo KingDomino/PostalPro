@@ -99,6 +99,9 @@ pub enum PostalMateCommand {
     NotifyUpdateAvailable {
         version: String,
     },
+    NotifyUpdated {
+        version: String,
+    },
     SetUpdateBanner(UpdateBannerVisual),
     Shutdown,
 }
@@ -145,15 +148,12 @@ pub enum PostalMateEvent {
 /// PostalMate's 70-character `TEdit` limit truncates it or raises "Tracking number too long".
 pub fn is_streaming_qr_prefix(prefix: &str) -> bool {
     let bytes = prefix.as_bytes();
-    if bytes.len() >= 5 {
-        if prefix[..5].eq_ignore_ascii_case("AFNLF") || prefix[..5].eq_ignore_ascii_case("UNPK-") {
-            return true;
-        }
-    }
-    if bytes.len() >= 3 && prefix[..3].eq_ignore_ascii_case("HR|") {
+    if bytes.len() >= 5
+        && (prefix[..5].eq_ignore_ascii_case("AFNLF") || prefix[..5].eq_ignore_ascii_case("UNPK-"))
+    {
         return true;
     }
-    false
+    bytes.len() >= 3 && prefix[..3].eq_ignore_ascii_case("HR|")
 }
 
 /// Returns `true` when `raw_text` scanned inside PostalMate's Drop-Off tracking box is an
@@ -271,7 +271,9 @@ mod tests {
         assert!(!should_auto_intercept_in_postalmate("1Z12E33Y3451233145"));
         assert!(!should_auto_intercept_in_postalmate("1z12e33y3451233145"));
         assert!(!should_auto_intercept_in_postalmate("789012345678"));
-        assert!(!should_auto_intercept_in_postalmate("9400111899223344556677"));
+        assert!(!should_auto_intercept_in_postalmate(
+            "9400111899223344556677"
+        ));
         assert!(!should_auto_intercept_in_postalmate("   "));
     }
 

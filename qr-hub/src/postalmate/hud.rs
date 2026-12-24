@@ -11,20 +11,22 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, InvalidateRect,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HFONT, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-    PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY,
+    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HFONT,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, LoadCursorW,
     RegisterClassExW, SetWindowPos, ShowWindow, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL,
     MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -519,9 +521,9 @@ fn rebuild_buttons(rt: &mut HudRuntime, w: i32, h: i32) {
 }
 
 fn hit_test_button(rt: &HudRuntime, x: i32, y: i32) -> Option<usize> {
-    rt.buttons
-        .iter()
-        .position(|b| x >= b.rect.left && x <= b.rect.right && y >= b.rect.top && y <= b.rect.bottom)
+    rt.buttons.iter().position(|b| {
+        x >= b.rect.left && x <= b.rect.right && y >= b.rect.top && y <= b.rect.bottom
+    })
 }
 
 unsafe extern "system" fn hud_wnd_proc(
@@ -733,12 +735,7 @@ unsafe extern "system" fn hud_wnd_proc(
     }
 }
 
-unsafe fn paint_hud(
-    dc: windows::Win32::Graphics::Gdi::HDC,
-    rt: &HudRuntime,
-    w: i32,
-    h: i32,
-) {
+unsafe fn paint_hud(dc: windows::Win32::Graphics::Gdi::HDC, rt: &HudRuntime, w: i32, h: i32) {
     // Background
     let bg_brush = CreateSolidBrush(COLORREF(rgb(20, 24, 33)));
     let full = RECT {
@@ -814,7 +811,14 @@ unsafe fn paint_hud(
 
         if btn.compact {
             let f0 = SelectObject(dc, rt.font_compact);
-            SetTextColor(dc, if btn.enabled { text_light } else { text_disabled });
+            SetTextColor(
+                dc,
+                if btn.enabled {
+                    text_light
+                } else {
+                    text_disabled
+                },
+            );
             let mut r = btn.rect;
             let mut wide = to_wide_null(&btn.title);
             let n = wide.len().saturating_sub(1);
@@ -834,7 +838,14 @@ unsafe fn paint_hud(
                 bottom: mid_y,
             };
             let f0 = SelectObject(dc, rt.font_title);
-            SetTextColor(dc, if btn.enabled { text_light } else { text_disabled });
+            SetTextColor(
+                dc,
+                if btn.enabled {
+                    text_light
+                } else {
+                    text_disabled
+                },
+            );
             let mut title_w = to_wide_null(&btn.title);
             let title_n = title_w.len().saturating_sub(1);
             let _ = DrawTextW(

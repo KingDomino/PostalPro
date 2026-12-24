@@ -604,7 +604,8 @@ mod tests {
 
     #[test]
     fn update_banner_show_paint_and_hide_does_not_panic() {
-        let banner = UpdateBannerWindow::create().expect("UpdateBannerWindow::create should succeed");
+        let banner =
+            UpdateBannerWindow::create().expect("UpdateBannerWindow::create should succeed");
         update_update_banner(
             -32000,
             -32000,

@@ -140,6 +140,34 @@ pub fn legacy_install_exe_path() -> Option<PathBuf> {
     legacy_install_dir().map(|dir| dir.join(LEGACY_EXE_NAME))
 }
 
+/// Returns `true` if `exe_name` belongs to another running Postal Pro instance
+/// (installed `PostalPro.exe` or a portable/downloaded release binary, including
+/// browser-numbered duplicates like `PostalPro-windows-x64 (1).exe`) that should be
+/// stopped when upgrading from a freshly downloaded executable.
+pub fn is_postalpro_process_name(exe_name: &str) -> bool {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".exe") else {
+        return false;
+    };
+    const BASES: [&str; 3] = [
+        "postalpro",
+        "postalpro-windows-x64",
+        "postalpro-windows-arm64",
+    ];
+    BASES.iter().any(|base| {
+        if stem == *base {
+            return true;
+        }
+        let Some(rest) = stem.strip_prefix(base) else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        rest.strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
 /// Returns `true` if `exe_name` belongs to a redundant standalone QR Hub / legacy scanner
 /// executable that should be stopped before Postal Pro deletes its installation folder.
 pub fn is_redundant_qr_hub_process_name(exe_name: &str) -> bool {
@@ -180,6 +208,17 @@ pub fn is_running_from_install_dir() -> bool {
         return false;
     };
     paths_equivalent(&exe, &dest)
+}
+
+/// Returns `true` when this launch is an external installer/upgrade executable (for example,
+/// a freshly downloaded `PostalPro-windows-x64.exe` from the website) that should stop any
+/// running older Postal Pro instance, replace `%LOCALAPPDATA%\PostalPro\PostalPro.exe`, and
+/// relaunch instead of showing the "already running" notice.
+pub fn should_self_install_upgrade(flags: CliFlags) -> bool {
+    if flags.portable || flags.uninstall || is_running_from_install_dir() {
+        return false;
+    }
+    !cfg!(debug_assertions) || flags.install
 }
 
 /// Runs startup self-install, maintenance, or uninstall checks before opening the GUI window.
@@ -261,13 +300,13 @@ mod win32_impl {
         ShellLink, KF_FLAG_CREATE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES,
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, MessageBoxW, PostMessageW, IDYES,
         MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
-        WM_CLOSE,
+        WM_APP, WM_CLOSE,
     };
 
     use super::{
-        install_dir, install_exe_path, is_redundant_qr_hub_process_name,
+        install_dir, install_exe_path, is_postalpro_process_name, is_redundant_qr_hub_process_name,
         is_running_from_install_dir, legacy_install_dir, legacy_install_exe_path, paths_equivalent,
         qr_hub_install_dir, qr_hub_install_exe_path, remove_redundant_install_dir, CliFlags,
         StartupAction, APP_DISPLAY_NAME, INSTALLED_EXE_NAME, LEGACY_SHORTCUT_FILENAME,
@@ -277,6 +316,8 @@ mod win32_impl {
     use crate::config::DEFAULT_GITHUB_REPO;
     use crate::updater::CURRENT_VERSION;
     use crate::wide::to_wide_null;
+
+    const WM_POSTALPRO_GRACEFUL_EXIT: u32 = WM_APP + 0x21;
 
     struct ComGuard {
         should_uninitialize: bool,
@@ -590,6 +631,114 @@ mod win32_impl {
         }
     }
 
+    /// Stops any other running Postal Pro instance (`v0.1.0`, `v0.1.1`, or newer) so a
+    /// freshly downloaded executable from the website can overwrite `%LOCALAPPDATA%\PostalPro\PostalPro.exe`
+    /// and relaunch seamlessly.
+    ///
+    /// Sends `WM_POSTALPRO_GRACEFUL_EXIT` to any `PostalProTrayHostClass` host window first
+    /// (allowing `v0.1.2+` to remove its tray icon cleanly), then falls back to
+    /// `TerminateProcess` for older versions (`v0.1.0` / `v0.1.1`) which intercept `WM_CLOSE`
+    /// to stay in the system tray.
+    fn stop_running_postalpro_processes() -> bool {
+        let self_pid = std::process::id();
+        let mut target_pids = Vec::new();
+        unsafe {
+            if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut entry: PROCESSENTRY32W = zeroed();
+                entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+                if Process32FirstW(snap, &mut entry).is_ok() {
+                    loop {
+                        if entry.th32ProcessID != self_pid {
+                            let len = entry
+                                .szExeFile
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(entry.szExeFile.len());
+                            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                            if is_postalpro_process_name(&name) {
+                                target_pids.push(entry.th32ProcessID);
+                            }
+                        }
+                        if Process32NextW(snap, &mut entry).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snap);
+            }
+        }
+
+        if target_pids.is_empty() {
+            return false;
+        }
+
+        unsafe extern "system" fn graceful_exit_cb(h: HWND, lp: LPARAM) -> BOOL {
+            let pids = &*(lp.0 as *const Vec<u32>);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pids.contains(&pid) {
+                let mut cls_buf = [0u16; 128];
+                let n = GetClassNameW(h, &mut cls_buf);
+                if n > 0 {
+                    let cls = String::from_utf16_lossy(&cls_buf[..n as usize]);
+                    if cls == "PostalProTrayHostClass" {
+                        let _ = PostMessageW(h, WM_POSTALPRO_GRACEFUL_EXIT, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            BOOL(1)
+        }
+        unsafe {
+            let _ = EnumWindows(
+                Some(graceful_exit_cb),
+                LPARAM((&target_pids as *const Vec<u32>) as isize),
+            );
+        }
+
+        for pid in &target_pids {
+            unsafe {
+                if let Ok(proc_h) =
+                    OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, *pid)
+                {
+                    // WAIT_OBJECT_0 == 0: give v0.1.2+ up to 800ms to exit gracefully and
+                    // remove its tray icon cleanly; older v0.1.0/v0.1.1 builds ignore unknown
+                    // messages and intercept WM_CLOSE, so terminate them cleanly.
+                    if WaitForSingleObject(proc_h, 800).0 != 0 {
+                        let _ = TerminateProcess(proc_h, 0);
+                        let _ = WaitForSingleObject(proc_h, 2500);
+                    }
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+        }
+
+        log_installer(&format!(
+            "stopped {} running PostalPro process(es) for manual upgrade",
+            target_pids.len()
+        ));
+        true
+    }
+
+    fn install_binary_with_retry(
+        src_exe: &Path,
+        dest_dir: &Path,
+        dest_exe: &Path,
+    ) -> Result<(), String> {
+        let mut last_err = String::new();
+        for attempt in 0..6 {
+            match install_binary(src_exe, dest_dir, dest_exe) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    last_err = err;
+                    if attempt < 5 {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                }
+            }
+        }
+        Err(last_err)
+    }
+
     /// Gracefully closes (and if needed terminates) any running standalone QR Hub or
     /// legacy PostalAnnexQRScanner process so its executable can be deleted cleanly.
     fn stop_redundant_qr_hub_processes() {
@@ -644,8 +793,7 @@ mod win32_impl {
 
         for pid in target_pids {
             unsafe {
-                if let Ok(proc_h) =
-                    OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid)
+                if let Ok(proc_h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid)
                 {
                     // WAIT_OBJECT_0 == 0
                     if WaitForSingleObject(proc_h, 600).0 != 0 {
@@ -759,6 +907,7 @@ mod win32_impl {
         }
 
         let cur_exe = std::env::current_exe().unwrap_or_default();
+        stop_running_postalpro_processes();
         remove_shortcuts(SHORTCUT_FILENAME);
         delete_reg_tree(UNINSTALL_REG_SUBKEY);
         cleanup_legacy_install_artifacts(&cur_exe);
@@ -780,7 +929,10 @@ mod win32_impl {
         }
 
         if !quiet {
-            message_box("Postal Pro has been uninstalled.", MB_OK | MB_ICONINFORMATION);
+            message_box(
+                "Postal Pro has been uninstalled.",
+                MB_OK | MB_ICONINFORMATION,
+            );
         }
     }
 
@@ -818,27 +970,34 @@ mod win32_impl {
 
         let from_legacy_install = legacy_install_exe_path()
             .is_some_and(|legacy_exe| paths_equivalent(&cur_exe, &legacy_exe))
-            || qr_hub_install_exe_path()
-                .is_some_and(|qr_exe| paths_equivalent(&cur_exe, &qr_exe));
-        let is_update_migration = from_legacy_install || flags.just_updated;
+            || qr_hub_install_exe_path().is_some_and(|qr_exe| paths_equivalent(&cur_exe, &qr_exe));
+        let had_existing_postalpro = dest_exe.exists();
+        let is_update_migration =
+            had_existing_postalpro || from_legacy_install || flags.just_updated;
 
         // Debug builds only self-install when explicitly asked to (`--install`).
         let should_install = !cfg!(debug_assertions) || flags.install;
-        if should_install && install_binary(&cur_exe, &dest_dir, &dest_exe).is_ok() {
-            cleanup_legacy_install_artifacts(&cur_exe);
-            register_install(&dest_dir, &dest_exe, true);
-            let launch_flag = if is_update_migration {
-                "--just-updated"
-            } else {
-                "--just-installed"
-            };
-            if Command::new(&dest_exe).arg(launch_flag).spawn().is_ok() {
-                return StartupAction::Exit;
+        if should_install {
+            let stopped_running = stop_running_postalpro_processes();
+            if stopped_running {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            return StartupAction::RunApp {
-                just_installed: !is_update_migration,
-                just_updated: is_update_migration,
-            };
+            if install_binary_with_retry(&cur_exe, &dest_dir, &dest_exe).is_ok() {
+                cleanup_legacy_install_artifacts(&cur_exe);
+                register_install(&dest_dir, &dest_exe, true);
+                let launch_flag = if is_update_migration || stopped_running {
+                    "--just-updated"
+                } else {
+                    "--just-installed"
+                };
+                if Command::new(&dest_exe).arg(launch_flag).spawn().is_ok() {
+                    return StartupAction::Exit;
+                }
+                return StartupAction::RunApp {
+                    just_installed: !(is_update_migration || stopped_running),
+                    just_updated: is_update_migration || stopped_running,
+                };
+            }
         }
 
         StartupAction::RunApp {
@@ -915,6 +1074,24 @@ mod tests {
             legacy.parent().unwrap().file_name().unwrap(),
             LEGACY_INSTALL_DIR_NAME
         );
+    }
+
+    #[test]
+    fn postalpro_process_name_matching_covers_installed_and_downloaded_exes() {
+        assert!(is_postalpro_process_name("PostalPro.exe"));
+        assert!(is_postalpro_process_name("postalpro.exe"));
+        assert!(is_postalpro_process_name("PostalPro (1).exe"));
+        assert!(is_postalpro_process_name("PostalPro-windows-x64.exe"));
+        assert!(is_postalpro_process_name("PostalPro-windows-x64 (1).exe"));
+        assert!(is_postalpro_process_name("PostalPro-windows-arm64.exe"));
+        assert!(is_postalpro_process_name("PostalPro-windows-arm64 (2).exe"));
+        assert!(!is_postalpro_process_name("PostalProHelper.exe"));
+        assert!(!is_postalpro_process_name(
+            "PostalPro-windows-x64 (copy).exe"
+        ));
+        assert!(!is_postalpro_process_name("PM_Win.exe"));
+        assert!(!is_postalpro_process_name("PMTools.exe"));
+        assert!(!is_postalpro_process_name("QR Hub.exe"));
     }
 
     #[test]
