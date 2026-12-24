@@ -16,12 +16,11 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Embedded release notes for the current version, used as an offline fallback for "What's New?".
 pub const CURRENT_CHANGELOG: &str = "\
-- Unified Postal Pro with built-in QR Hub scanning, 4\" x 6\" thermal label printing, and direct PostalMate RMA injection\n\
-- Fixed Postal Pro losing track of PostalMate when PostalMate closes and re-opens (timeout-safe Win32 queries + automatic hook recovery)\n\
+- Initial Postal Pro v0.1.0 release combining PostalMate Drop-Off automation, built-in QR Hub 4\" x 6\" thermal label printing, and direct RMA injection\n\
+- Added Amazon/UPS QR Codes alias button docked above PostalMate's Print QR code label button\n\
+- Added PMTools PIMMS Package Check Out one-click Check All button\n\
 - Added mid-shipment floating Drop-Off launcher button and Ctrl+Shift+D trigger\n\
-- Added Windows system tray mode (start/close to tray; press F3 or click tray icon to open Postal Pro)\n\
-- Added SHA-256 verified auto-updates from GitHub Releases\n\
-- Removed the 1-click carrier dropdown mouse hook (F4 carrier menu remains available)";
+- Added Windows system tray mode, resilient PostalMate restart recovery, and SHA-256 verified GitHub Releases auto-updates";
 
 const CHANGELOG_2_1_2: &str = "Improved UNPK scanning";
 
@@ -61,7 +60,7 @@ const CHANGELOG_2_0_2: &str = "\
 
 /// Embedded release notes by version (newest first), used offline and when a release tag is not yet published.
 pub const EMBEDDED_CHANGELOGS: &[(&str, &str)] = &[
-    ("2.2.0", CURRENT_CHANGELOG),
+    ("0.1.0", CURRENT_CHANGELOG),
     ("2.1.2", CHANGELOG_2_1_2),
     ("2.1.1", CHANGELOG_2_1_1),
     ("2.1.0", CHANGELOG_2_1_0),

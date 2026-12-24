@@ -2476,12 +2476,12 @@ mod tests {
     #[test]
     fn footer_label_uses_postal_pro_branding() {
         assert_eq!(
-            footer_label("2.2.0", None),
-            "Postal Pro v2.2.0  \u{2022}  No Printer Configured"
+            footer_label("0.1.0", None),
+            "Postal Pro v0.1.0  \u{2022}  No Printer Configured"
         );
         assert_eq!(
-            footer_label("2.2.0", Some("Zebra ZD421")),
-            "Postal Pro v2.2.0  \u{2022}  Printer: Zebra ZD421"
+            footer_label("0.1.0", Some("Zebra ZD421")),
+            "Postal Pro v0.1.0  \u{2022}  Printer: Zebra ZD421"
         );
     }
 

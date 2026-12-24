@@ -1,6 +1,6 @@
 # Postal Pro — PostalMate Companion & QR Hub Specification
 
-> **Version:** `v2.2.0` (Unified Native Rust Executable — `PostalPro.exe`)
+> **Version:** `v0.1.0` (Unified Native Rust Executable — `PostalPro.exe`)
 > **Repository:** [`KingDomino/PostalPro`](https://github.com/KingDomino/PostalPro)
 > **Target Environment:** Windows 10/11 (x64 / ARM64), PostalMate v14.8.2.5 (`PM_Win.exe`), CashMate (`Cashmate.exe`), PMTools v18.8.2102, Firebird 3.0.13 SuperServer
 > **Primary Codebase:** `qr-hub/` (Rust + `eframe`/`egui` + Win32 `windows 0.58`)
@@ -83,7 +83,7 @@ All forms run at **Standard (non-elevated)** Windows integrity level (no UAC nee
 
 ---
 
-## 3. Unified Postal Pro v2.2.0 Architecture (`qr-hub/`)
+## 3. Unified Postal Pro v0.1.0 Architecture (`qr-hub/`)
 
 All PostalMate automation, QR Hub scanning/printing, system tray lifecycle, installer/migration, and SHA-256 GitHub auto-updates are unified into a **single native Rust binary (`PostalPro.exe`)**.
 
@@ -157,11 +157,11 @@ Dedicated standalone 3-tab Settings window reachable from **Other Activities →
 
 ---
 
-## 4. Changelog Summary (v2.2.0 Milestone)
+## 4. Changelog Summary (v0.1.0 Milestone)
 
 Completed in this release:
 * [x] Fixed Postal Pro losing track of PostalMate across `PM_Win.exe` close/reopen cycles (timeout-safe cross-process Win32 reads, multi-PID discovery, automatic hook reinstallation on PID transitions).
-* [x] Re-implemented and unified QR Hub under **Postal Pro** (`PostalPro.exe`, v2.2.0) with quiet system tray mode, close-to-tray behavior, and single-instance "already running" notice.
+* [x] Re-implemented and unified QR Hub under **Postal Pro** (`PostalPro.exe`, v0.1.0) with quiet system tray mode, close-to-tray behavior, and single-instance "already running" notice.
 * [x] Added automatic detection and removal of redundant legacy standalone **QR Hub** installations during Postal Pro install/startup (preserving `%APPDATA%\QR Hub\config.json` for migration).
 * [x] Configured GitHub Releases auto-updater (`KingDomino/PostalPro`) with SHA-256 verification plus root CI & release GitHub Actions workflows.
 * [x] Removed buggy 1-click carrier dropdown mouse hook (`WH_MOUSE_LL`) and redundant *Record & Print* HUD button (retaining `F4` and `Ctrl+Enter` shortcuts).

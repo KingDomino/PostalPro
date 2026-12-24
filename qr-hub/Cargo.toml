@@ -1,6 +1,6 @@
 [package]
 name = "postal-annex-qr-scanner"
-version = "2.2.0"
+version = "0.1.0"
 edition = "2021"
 description = "Postal Pro — PostalMate Companion & QR Hub"
 
