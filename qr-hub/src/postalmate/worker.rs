@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,13 @@ use crate::postalmate::bridge::{
     DropOffControls, PostalMateBridge, SYNTHETIC_TAG,
 };
 use crate::postalmate::hud::{HudAction, HudState, HudWindow};
+use crate::postalmate::pmtools::{
+    execute_check_all_packages, CheckAllProgress, PmToolsBridge, PmToolsControls,
+};
+use crate::postalmate::pmtools_btn::{
+    hide_pmtools_check_all_btn, update_pmtools_check_all_btn, CheckAllVisual,
+    PmToolsCheckAllWindow, PMTOOLS_BTN_HEIGHT, PMTOOLS_BTN_WIDTH,
+};
 use crate::postalmate::quick_dropoff::{
     hide_quick_dropoff, update_quick_dropoff, QuickDropOffWindow, QUICK_BTN_HEIGHT,
     QUICK_BTN_WIDTH,
@@ -71,9 +78,11 @@ fn log_pm(msg: &str) {
 struct WorkerState {
     config: PostalMateConfig,
     bridge: PostalMateBridge,
+    pmtools: PmToolsBridge,
     hud: Option<HudWindow>,
     quick_dropoff: Option<QuickDropOffWindow>,
     settings_btn: Option<SettingsButtonWindow>,
+    pmtools_btn: Option<PmToolsCheckAllWindow>,
     tray: Option<TrayIcon>,
     app_hwnd: isize,
     main_window_should_be_visible: bool,
@@ -81,10 +90,14 @@ struct WorkerState {
     qr_hub_grace_until: Option<Instant>,
     last_qr_hub_inject_at: Option<Instant>,
     inject_in_progress: Arc<AtomicBool>,
+    pmtools_check_all_busy: Arc<AtomicBool>,
+    pmtools_check_all_progress: Arc<CheckAllProgress>,
+    pmtools_feedback: Arc<Mutex<Option<(CheckAllVisual, Instant)>>>,
     evt_tx: Sender<PostalMateEvent>,
     wake_ui: Option<Arc<dyn Fn() + Send + Sync>>,
     last_status: PostalMateStatus,
     last_pm_pid: u32,
+    last_pmtools_pid: u32,
     hud_message: Option<(String, Instant)>,
     /// Live shadow buffer of characters typed into `TrackingEdit` so we can detect an
     /// unambiguous return QR prefix (`AFNLF`, `UNPK-`, `HR|`) within 3-5 chars and swallow
@@ -223,6 +236,13 @@ impl WorkerState {
             .unwrap_or(HWND(std::ptr::null_mut()))
     }
 
+    fn pmtools_btn_hwnd(&self) -> HWND {
+        self.pmtools_btn
+            .as_ref()
+            .map(PmToolsCheckAllWindow::hwnd)
+            .unwrap_or(HWND(std::ptr::null_mut()))
+    }
+
     fn reinstall_hooks(&mut self, reason: &str) {
         unsafe {
             if !self.kb_hook.0.is_null() {
@@ -280,6 +300,7 @@ pub fn run(
     let hud = HudWindow::create();
     let quick_dropoff = QuickDropOffWindow::create();
     let settings_btn = SettingsButtonWindow::create();
+    let pmtools_btn = PmToolsCheckAllWindow::create();
     let tray = TrayIcon::create();
     let hmod = unsafe { GetModuleHandleW(None).unwrap_or_default() };
 
@@ -313,9 +334,11 @@ pub fn run(
     let state = WorkerState {
         config: initial_config,
         bridge: PostalMateBridge::new(),
+        pmtools: PmToolsBridge::new(),
         hud,
         quick_dropoff,
         settings_btn,
+        pmtools_btn,
         tray,
         app_hwnd: 0,
         main_window_should_be_visible: false,
@@ -323,10 +346,14 @@ pub fn run(
         qr_hub_grace_until: None,
         last_qr_hub_inject_at: None,
         inject_in_progress: Arc::new(AtomicBool::new(false)),
+        pmtools_check_all_busy: Arc::new(AtomicBool::new(false)),
+        pmtools_check_all_progress: Arc::new(CheckAllProgress::default()),
+        pmtools_feedback: Arc::new(Mutex::new(None)),
         evt_tx,
         wake_ui,
         last_status: PostalMateStatus::default(),
         last_pm_pid: 0,
+        last_pmtools_pid: 0,
         hud_message: None,
         qr_shadow_buf: String::new(),
         qr_shadow_last_key: None,
@@ -405,11 +432,17 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         Hide,
         Update(i32, i32, i32, i32),
     }
+    enum PmToolsBtnOp {
+        None,
+        Hide,
+        Update(i32, i32, i32, i32, CheckAllVisual),
+    }
 
     let mut should_quit = false;
     let mut hud_op = HudOp::None;
     let mut quick_op = QuickOp::None;
     let mut settings_btn_op = SettingsBtnOp::None;
+    let mut pmtools_btn_op = PmToolsBtnOp::None;
 
     WORKER.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -577,11 +610,18 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     st.config.auto_skip_email_receipt = !st.config.auto_skip_email_receipt;
                     st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
                 }
+                TrayAction::TogglePmToolsCheckAll => {
+                    st.config.show_pmtools_check_all_button =
+                        !st.config.show_pmtools_check_all_button;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
                 TrayAction::ResetOverlayPositions => {
                     st.config.hud_offset_x = 0;
                     st.config.hud_offset_y = 0;
                     st.config.quick_dropoff_offset_x = 0;
                     st.config.quick_dropoff_offset_y = 0;
+                    st.config.pmtools_check_all_offset_x = 0;
+                    st.config.pmtools_check_all_offset_y = 0;
                     st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
                 }
                 TrayAction::OpenLog => {
@@ -598,11 +638,25 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                 TrayAction::Exit => {
                     st.emit(PostalMateEvent::ExitRequested);
                     let app = st.resolve_app_hwnd();
+                    // Clean up tray icon & overlays immediately so no ghost icon lingers even if
+                    // eframe's hidden window doesn't process WM_CLOSE right away.
+                    st.tray = None;
+                    st.hud = None;
+                    st.quick_dropoff = None;
+                    st.settings_btn = None;
+                    st.pmtools_btn = None;
                     if !app.0.is_null() {
                         unsafe {
                             let _ = PostMessageW(app, WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                     }
+                    // Fallback exit in case winit/eframe is asleep while hidden in the tray.
+                    thread::spawn(|| {
+                        thread::sleep(Duration::from_millis(350));
+                        std::process::exit(0);
+                    });
+                    should_quit = true;
+                    return;
                 }
             }
         }
@@ -611,14 +665,16 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             hud_op = HudOp::Hide;
             quick_op = QuickOp::Hide;
             settings_btn_op = SettingsBtnOp::Hide;
+            pmtools_btn_op = PmToolsBtnOp::Hide;
             if let Some(tray) = &st.tray {
                 tray.update_state(
                     TrayMenuState {
-                        status_line: "Postal Pro \u{2014} PostalMate Integration Paused".to_string(),
+                        status_line: "Postal Pro \u{2014} Integration Paused".to_string(),
                         enabled: false,
                         show_dropoff_hud: st.config.show_dropoff_hud,
                         show_quick_dropoff: st.config.show_quick_dropoff_button,
                         auto_skip_email: st.config.auto_skip_email_receipt,
+                        show_pmtools_check_all: st.config.show_pmtools_check_all_button,
                     },
                     "Postal Pro \u{2014} Paused (click to open)",
                 );
@@ -626,8 +682,23 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             return;
         }
 
-        // 3. Refresh live PostalMate window & controls (timeout-safe, multi-PID aware)
+        // 3. Refresh live PostalMate & PMTools windows and controls (timeout-safe, multi-PID aware)
         let c = st.bridge.refresh();
+        let pmtools = st.pmtools.refresh();
+
+        if pmtools.process_id != st.last_pmtools_pid {
+            let prev = st.last_pmtools_pid;
+            st.last_pmtools_pid = pmtools.process_id;
+            if pmtools.process_id == 0 {
+                log_pm(&format!("PMTools closed (prev pid={prev})"));
+                st.pmtools.reset();
+            } else {
+                log_pm(&format!(
+                    "PMTools detected (pid={} prev={prev})",
+                    pmtools.process_id
+                ));
+            }
+        }
 
         // Detect PostalMate close/reopen PID transitions and automatically heal hooks + state!
         if c.process_id != st.last_pm_pid {
@@ -784,48 +855,121 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             st.summon_main_window(PostalMateEvent::OpenPostalMateSettings, None);
         }
 
+        // 6c. Process PMTools PIMMS "Check All" button clicks / drags
+        let (pmtools_clicked, pmtools_drag) = st
+            .pmtools_btn
+            .as_ref()
+            .map(PmToolsCheckAllWindow::take_events)
+            .unwrap_or_default();
+        if pmtools_drag.0 != 0 || pmtools_drag.1 != 0 {
+            st.config.pmtools_check_all_offset_x += pmtools_drag.0;
+            st.config.pmtools_check_all_offset_y += pmtools_drag.1;
+            st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+        }
+        if pmtools_clicked
+            && pmtools.grid != 0
+            && !st.pmtools_check_all_busy.swap(true, Ordering::SeqCst)
+        {
+            if let Ok(mut fb) = st.pmtools_feedback.lock() {
+                *fb = None;
+            }
+            let grid_hwnd_raw = pmtools.grid;
+            let pmb_info = pmtools.pmb_label.clone().unwrap_or_default();
+            let busy = Arc::clone(&st.pmtools_check_all_busy);
+            let progress = Arc::clone(&st.pmtools_check_all_progress);
+            let feedback = Arc::clone(&st.pmtools_feedback);
+            progress.reset();
+            thread::spawn(move || {
+                let res = execute_check_all_packages(grid_hwnd_raw, Arc::clone(&progress));
+                match res {
+                    Ok(summary) => {
+                        log_pm(&format!(
+                            "pmtools check-all ({pmb_info}): total={} newly_checked={} already={} failed={} diag=[{}]",
+                            summary.total,
+                            summary.newly_checked,
+                            summary.already_checked,
+                            summary.failed,
+                            summary.diag
+                        ));
+                        let visual = if summary.failed > 0 && summary.checked_total() == 0 {
+                            CheckAllVisual::Error("Could not check".to_string())
+                        } else {
+                            CheckAllVisual::Done {
+                                checked_total: summary.checked_total(),
+                            }
+                        };
+                        if let Ok(mut fb) = feedback.lock() {
+                            *fb = Some((visual, Instant::now() + Duration::from_millis(2500)));
+                        }
+                    }
+                    Err(err) => {
+                        log_pm(&format!("pmtools check-all error: {err}"));
+                        if let Ok(mut fb) = feedback.lock() {
+                            *fb = Some((
+                                CheckAllVisual::Error("Check All Failed".to_string()),
+                                Instant::now() + Duration::from_millis(2500),
+                            ));
+                        }
+                    }
+                }
+                busy.store(false, Ordering::SeqCst);
+            });
+        }
+
         // 7. Emit connection status updates & update tray status/tooltip
         let cur_status = PostalMateStatus {
             postalmate_running: c.process_id != 0,
             dropoff_open: c.is_dropoff_open(),
             mid_shipment_ready: c.can_open_dropoff_mid_shipment(),
+            pmtools_running: pmtools.process_id != 0,
+            pmtools_checkout_open: pmtools.is_checkout_open(),
             last_message: st.hud_message.as_ref().map(|(m, _)| m.clone()),
         };
         if cur_status.postalmate_running != st.last_status.postalmate_running
             || cur_status.dropoff_open != st.last_status.dropoff_open
             || cur_status.mid_shipment_ready != st.last_status.mid_shipment_ready
+            || cur_status.pmtools_running != st.last_status.pmtools_running
+            || cur_status.pmtools_checkout_open != st.last_status.pmtools_checkout_open
         {
             log_pm(&format!(
-                "status: running={} dropoff_open={} mid_ship={} pid={}",
+                "status: pm_running={} dropoff_open={} mid_ship={} pm_pid={} pmtools_running={} pmtools_checkout={} pmtools_pid={}",
                 cur_status.postalmate_running,
                 cur_status.dropoff_open,
                 cur_status.mid_shipment_ready,
-                c.process_id
+                c.process_id,
+                cur_status.pmtools_running,
+                cur_status.pmtools_checkout_open,
+                pmtools.process_id
             ));
             st.last_status = cur_status.clone();
             st.emit(PostalMateEvent::Status(cur_status.clone()));
         }
 
         if let Some(tray) = &st.tray {
-            let (status_line, tip) = if !cur_status.postalmate_running {
-                (
-                    "Postal Pro \u{2014} Waiting for PostalMate (PM_Win)...".to_string(),
-                    "Postal Pro \u{2014} Waiting for PostalMate...",
-                )
-            } else if cur_status.dropoff_open {
+            let (status_line, tip) = if cur_status.dropoff_open {
                 (
                     "Postal Pro \u{2014} Active on Drop-Off Screen".to_string(),
                     "Postal Pro \u{2014} Drop-Off Active (F3 for QR Hub)",
+                )
+            } else if cur_status.pmtools_checkout_open {
+                (
+                    "Postal Pro \u{2014} Active on PMTools Package Check Out".to_string(),
+                    "Postal Pro \u{2014} PMTools PIMMS Check Out Active",
                 )
             } else if cur_status.mid_shipment_ready {
                 (
                     "Postal Pro \u{2014} Mid-Shipment (Ctrl+Shift+D opens Drop-Off)".to_string(),
                     "Postal Pro \u{2014} Mid-Shipment (Ctrl+Shift+D for Drop-Off)",
                 )
+            } else if cur_status.postalmate_running || cur_status.pmtools_running {
+                (
+                    "Postal Pro \u{2014} Connected".to_string(),
+                    "Postal Pro \u{2014} Connected (click for Settings)",
+                )
             } else {
                 (
-                    "Postal Pro \u{2014} Connected (F3 for QR Hub)".to_string(),
-                    "Postal Pro \u{2014} Connected (F3 for QR Hub)",
+                    "Postal Pro \u{2014} Waiting for PostalMate / PMTools...".to_string(),
+                    "Postal Pro \u{2014} Waiting for PostalMate / PMTools...",
                 )
             };
             tray.update_state(
@@ -835,6 +979,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     show_dropoff_hud: st.config.show_dropoff_hud,
                     show_quick_dropoff: st.config.show_quick_dropoff_button,
                     auto_skip_email: st.config.auto_skip_email_receipt,
+                    show_pmtools_check_all: st.config.show_pmtools_check_all_button,
                 },
                 tip,
             );
@@ -919,6 +1064,38 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                 );
             }
         }
+        let pmtools_btn_hwnd = st.pmtools_btn_hwnd();
+        let should_show_pmtools_btn = st.config.show_pmtools_check_all_button
+            && pmtools.is_checkout_open()
+            && unsafe { !IsIconic(hwnd(pmtools.pimms_window)).as_bool() }
+            && !st.pmtools.has_open_modal_over_pimms()
+            && st.pmtools.is_pmtools_foreground(pmtools_btn_hwnd);
+
+        if st.pmtools_btn.is_some() {
+            if !should_show_pmtools_btn {
+                pmtools_btn_op = PmToolsBtnOp::Hide;
+            } else if let Some((px, py, pw, ph)) = compute_pmtools_check_all_bounds(&pmtools, &st.config)
+            {
+                let visual = if st.pmtools_check_all_busy.load(Ordering::SeqCst) {
+                    let (done, total) = st.pmtools_check_all_progress.snapshot();
+                    CheckAllVisual::Working { done, total }
+                } else {
+                    let active_feedback = st.pmtools_feedback.lock().ok().and_then(|mut fb| {
+                        if let Some((vis, until)) = fb.as_ref() {
+                            if Instant::now() < *until {
+                                return Some(vis.clone());
+                            }
+                            *fb = None;
+                        }
+                        None
+                    });
+                    active_feedback.unwrap_or(CheckAllVisual::Ready {
+                        pending_count: pmtools.pending_count,
+                    })
+                };
+                pmtools_btn_op = PmToolsBtnOp::Update(px, py, pw, ph, visual);
+            }
+        }
     });
 
     // Apply Win32 show/move strictly AFTER dropping WORKER borrow!
@@ -937,8 +1114,35 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         SettingsBtnOp::Hide => hide_settings_btn(),
         SettingsBtnOp::Update(sx, sy, sw, sh) => update_settings_btn(sx, sy, sw, sh),
     }
+    match pmtools_btn_op {
+        PmToolsBtnOp::None => {}
+        PmToolsBtnOp::Hide => hide_pmtools_check_all_btn(),
+        PmToolsBtnOp::Update(px, py, pw, ph, visual) => {
+            update_pmtools_check_all_btn(px, py, pw, ph, visual)
+        }
+    }
 
     should_quit
+}
+
+fn compute_pmtools_check_all_bounds(
+    c: &PmToolsControls,
+    cfg: &PostalMateConfig,
+) -> Option<(i32, i32, i32, i32)> {
+    // Anchor directly to the right of the "Release to Recipient" button at the exact same height.
+    if c.release_button != 0 {
+        if let Some(rr) = get_window_rect(hwnd(c.release_button)) {
+            let h = (rr.bottom - rr.top).clamp(42, 72);
+            let w = PMTOOLS_BTN_WIDTH;
+            let x = rr.right + 10 + cfg.pmtools_check_all_offset_x;
+            let y = rr.top + cfg.pmtools_check_all_offset_y;
+            return Some((x, y, w, h));
+        }
+    }
+    let grid_rect = get_window_rect(hwnd(c.grid))?;
+    let x = grid_rect.left + 243 + cfg.pmtools_check_all_offset_x;
+    let y = grid_rect.bottom + 33 + cfg.pmtools_check_all_offset_y;
+    Some((x, y, PMTOOLS_BTN_WIDTH, PMTOOLS_BTN_HEIGHT))
 }
 
 fn compute_other_activities_settings_bounds(c: &DropOffControls) -> Option<(i32, i32, i32, i32)> {

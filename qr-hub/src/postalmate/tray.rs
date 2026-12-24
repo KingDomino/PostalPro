@@ -39,6 +39,7 @@ const IDM_TOGGLE_HUD: usize = 1011;
 const IDM_TOGGLE_QUICK_DROPOFF: usize = 1012;
 const IDM_TOGGLE_SKIP_EMAIL: usize = 1013;
 const IDM_RESET_POSITIONS: usize = 1014;
+const IDM_TOGGLE_PMTOOLS_CHECK_ALL: usize = 1015;
 const IDM_OPEN_LOG: usize = 1020;
 const IDM_EXIT: usize = 1099;
 
@@ -50,6 +51,7 @@ pub enum TrayAction {
     ToggleHud,
     ToggleQuickDropOff,
     ToggleSkipEmail,
+    TogglePmToolsCheckAll,
     ResetOverlayPositions,
     OpenLog,
     Exit,
@@ -62,6 +64,7 @@ pub struct TrayMenuState {
     pub show_dropoff_hud: bool,
     pub show_quick_dropoff: bool,
     pub auto_skip_email: bool,
+    pub show_pmtools_check_all: bool,
 }
 
 impl Default for TrayMenuState {
@@ -72,6 +75,7 @@ impl Default for TrayMenuState {
             show_dropoff_hud: true,
             show_quick_dropoff: true,
             auto_skip_email: true,
+            show_pmtools_check_all: true,
         }
     }
 }
@@ -408,6 +412,16 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayAct
         IDM_TOGGLE_SKIP_EMAIL,
         "Auto-Skip Receipt Options Popup",
     );
+    append_item(
+        MF_STRING
+            | if state.show_pmtools_check_all {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            },
+        IDM_TOGGLE_PMTOOLS_CHECK_ALL,
+        "Show PMTools PIMMS Check All Button",
+    );
     append_item(MF_STRING, IDM_RESET_POSITIONS, "Reset Overlay Positions");
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -438,6 +452,7 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayAct
         IDM_TOGGLE_HUD => Some(TrayAction::ToggleHud),
         IDM_TOGGLE_QUICK_DROPOFF => Some(TrayAction::ToggleQuickDropOff),
         IDM_TOGGLE_SKIP_EMAIL => Some(TrayAction::ToggleSkipEmail),
+        IDM_TOGGLE_PMTOOLS_CHECK_ALL => Some(TrayAction::TogglePmToolsCheckAll),
         IDM_RESET_POSITIONS => Some(TrayAction::ResetOverlayPositions),
         IDM_OPEN_LOG => Some(TrayAction::OpenLog),
         IDM_EXIT => Some(TrayAction::Exit),

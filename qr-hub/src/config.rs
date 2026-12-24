@@ -38,7 +38,7 @@ pub struct AppConfig {
     pub postalmate: PostalMateConfig,
 }
 
-/// Settings for PostalMate (`PM_Win.exe`) integration.
+/// Settings for PostalMate (`PM_Win.exe`) and PMTools (`PMTools.exe`) integration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostalMateConfig {
@@ -46,6 +46,7 @@ pub struct PostalMateConfig {
     pub show_dropoff_hud: bool,
     pub show_quick_dropoff_button: bool,
     pub show_other_activities_settings_button: bool,
+    pub show_pmtools_check_all_button: bool,
     pub auto_skip_email_receipt: bool,
     pub auto_dismiss_ups_ap_error: bool,
     pub auto_check_ship_to_customer_only: bool,
@@ -57,6 +58,8 @@ pub struct PostalMateConfig {
     pub hud_offset_y: i32,
     pub quick_dropoff_offset_x: i32,
     pub quick_dropoff_offset_y: i32,
+    pub pmtools_check_all_offset_x: i32,
+    pub pmtools_check_all_offset_y: i32,
     pub carrier_col_start: f32,
     pub carrier_col_end: f32,
 }
@@ -68,6 +71,7 @@ impl Default for PostalMateConfig {
             show_dropoff_hud: true,
             show_quick_dropoff_button: true,
             show_other_activities_settings_button: true,
+            show_pmtools_check_all_button: true,
             auto_skip_email_receipt: true,
             auto_dismiss_ups_ap_error: true,
             auto_check_ship_to_customer_only: true,
@@ -79,6 +83,8 @@ impl Default for PostalMateConfig {
             hud_offset_y: 0,
             quick_dropoff_offset_x: 0,
             quick_dropoff_offset_y: 0,
+            pmtools_check_all_offset_x: 0,
+            pmtools_check_all_offset_y: 0,
             carrier_col_start: 0.565,
             carrier_col_end: 0.855,
         }

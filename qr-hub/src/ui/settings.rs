@@ -514,13 +514,13 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
     let status_text = if !app.config.postalmate.enabled {
         "Integration paused"
     } else if app.postalmate_status.dropoff_open {
-        "Connected \u{2022} Drop-Off screen active"
+        "PostalMate: Connected \u{2022} Drop-Off screen active"
     } else if app.postalmate_status.mid_shipment_ready {
-        "Connected \u{2022} Mid-shipment (Ctrl+Shift+D opens Drop-Off)"
+        "PostalMate: Connected \u{2022} Mid-shipment (Ctrl+Shift+D opens Drop-Off)"
     } else if app.postalmate_status.postalmate_running {
-        "Connected \u{2022} Press F3 in PostalMate to open Postal Pro"
+        "PostalMate: Connected \u{2022} Press F3 on Drop-Off for QR Hub"
     } else {
-        "Waiting for PostalMate (PM_Win.exe)"
+        "PostalMate: Waiting for PM_Win.exe"
     };
     let status_color = if app.config.postalmate.enabled && app.postalmate_status.postalmate_running {
         GREEN
@@ -529,10 +529,27 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
     };
     ui.add(label(status_text, font_semibold(12.0), status_color).wrap());
 
+    let pmtools_status_text = if !app.config.postalmate.enabled {
+        "PMTools: Paused"
+    } else if app.postalmate_status.pmtools_checkout_open {
+        "PMTools: Connected \u{2022} PIMMS Package Check Out active"
+    } else if app.postalmate_status.pmtools_running {
+        "PMTools: Connected \u{2022} Open PIMMS Package Check Out for Check All"
+    } else {
+        "PMTools: Waiting for PMTools.exe"
+    };
+    let pmtools_status_color =
+        if app.config.postalmate.enabled && app.postalmate_status.pmtools_running {
+            GREEN
+        } else {
+            MUTED
+        };
+    ui.add(label(pmtools_status_text, font_semibold(12.0), pmtools_status_color).wrap());
+
     if ui
         .checkbox(
             &mut app.config.postalmate.enabled,
-            "Enable PostalMate integration (F3 summon, shortcuts & automations)",
+            "Enable PostalMate & PMTools integration (shortcuts, overlays & automations)",
         )
         .changed()
     {
@@ -601,6 +618,15 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         {
             *changed = true;
         }
+        if ui
+            .checkbox(
+                &mut app.config.postalmate.show_pmtools_check_all_button,
+                "PMTools PIMMS: Show 'Check All' button on Package Check Out tab",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
 
         let reset_font = font_semibold(12.0);
         let reset_w = text_button_width(ui, "Reset Overlay Positions", reset_font.clone(), 12.0);
@@ -617,6 +643,8 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
             app.config.postalmate.hud_offset_y = 0;
             app.config.postalmate.quick_dropoff_offset_x = 0;
             app.config.postalmate.quick_dropoff_offset_y = 0;
+            app.config.postalmate.pmtools_check_all_offset_x = 0;
+            app.config.postalmate.pmtools_check_all_offset_y = 0;
             *changed = true;
         }
 

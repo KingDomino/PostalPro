@@ -10,6 +10,10 @@ mod bridge;
 #[cfg(windows)]
 mod hud;
 #[cfg(windows)]
+mod pmtools;
+#[cfg(windows)]
+mod pmtools_btn;
+#[cfg(windows)]
 mod quick_dropoff;
 #[cfg(windows)]
 mod settings_btn;
@@ -23,12 +27,14 @@ use std::sync::Arc;
 use crate::config::PostalMateConfig;
 use crate::domain::parser::{classify_scan, ScanRoute};
 
-/// Snapshot of PostalMate connection & Drop-Off screen state for the Postal Pro UI.
+/// Snapshot of PostalMate & PMTools connection and active screen state for the Postal Pro UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostalMateStatus {
     pub postalmate_running: bool,
     pub dropoff_open: bool,
     pub mid_shipment_ready: bool,
+    pub pmtools_running: bool,
+    pub pmtools_checkout_open: bool,
     pub last_message: Option<String>,
 }
 
