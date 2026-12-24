@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PostalPro | Make PostalMate Twice as Fast</title>
+  <meta name="description" content="Instant QR return printing, mid-shipment drop-offs, and one-click PMTools mailbox checkouts for PostalMate stores on Windows.">
+  <meta name="theme-color" content="#091E42">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="airmail-bar" aria-hidden="true"></div>
+
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="PostalPro home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="32" height="32" viewBox="0 0 64 64" fill="none">
+            <rect width="64" height="64" rx="14" fill="#0F4BB8"/>
+            <path d="M14 22L32 34.5L50 22" stroke="#FFFFFF" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="13" y="18" width="38" height="28" rx="5" stroke="#FFFFFF" stroke-width="4"/>
+            <path d="M38 13.5H53.5L48.5 20.5H33L38 13.5Z" fill="#DC2626"/>
+          </svg>
+        </span>
+        <span class="brand-wordmark">PostalPro</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#safety">Safety</a>
+        <a href="#contact" class="nav-cta-link">Contact</a>
+      </nav>
+
+      <button class="menu-toggle" type="button" id="menu-toggle" aria-expanded="false" aria-controls="mobile-nav" aria-label="Toggle navigation menu">
+        <span></span>
+        <span></span>
+      </button>
+    </div>
+
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation" hidden>
+      <a href="#features">Features</a>
+      <a href="#capabilities">Capabilities</a>
+      <a href="#shortcuts">Shortcuts</a>
+      <a href="#safety">Safety</a>
+      <a href="#contact">Contact</a>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <h1 class="hero-title">Make PostalMate twice as fast.</h1>
+        <p class="hero-sub">
+          Instant QR labels, mid-shipment drop-offs, and one-click mailbox checkouts for Windows.
+        </p>
+        <div class="hero-action">
+          <a class="btn-blue" href="https://github.com/KingDomino/PostalPro/releases/latest" target="_blank" rel="noopener">
+            Download for Windows
+            <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M10 3.5V13.5M10 13.5L5.75 9.25M10 13.5L14.25 9.25M4 16.5H16" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </a>
+        </div>
+
+        <figure class="hero-stage">
+          <img src="./assets/hero-counter.jpg" alt="Modern royal postal blue and crisp white shipping counter with a thermal printer printing a 4x6 barcode return label beside a barcode scanner and airmail-taped parcel" width="1408" height="768" loading="eager">
+        </figure>
+      </div>
+    </section>
+
+    <section class="section section-outcomes" id="features">
+      <div class="container">
+        <h2>Faster lines. Less clicking. Zero mistakes.</h2>
+
+        <div class="outcome-grid">
+          <article class="outcome-col">
+            <p class="outcome-stat stat-blue">1 scan</p>
+            <h3>Print return labels instantly</h3>
+            <p>Scans Amazon and Happy Returns inside PostalMate and prints 4x6 labels silently.</p>
+          </article>
+
+          <article class="outcome-col">
+            <p class="outcome-stat stat-red">0 lost screens</p>
+            <h3>Take drop-offs mid-shipment</h3>
+            <p>Check in walk-in drop-offs without canceling the shipment you already started.</p>
+          </article>
+
+          <article class="outcome-col">
+            <p class="outcome-stat stat-blue">100+ packages</p>
+            <h3>Check out heavy boxholders in one click</h3>
+            <p>One Check All button checks every waiting package inside PMTools PIMMS.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-blue" id="capabilities">
+      <div class="container">
+        <h2>New tools your counter never had</h2>
+
+        <div class="blue-split">
+          <div class="cap-list">
+            <article class="cap-item">
+              <h3>Silent 4x6 QR label printing</h3>
+              <p>Handles Amazon, Happy Returns, UNPK, and UPS 1Z phone QRs with zero print dialogs.</p>
+            </article>
+
+            <article class="cap-item">
+              <h3>Auto-UPS routing and popup cleanup</h3>
+              <p>Switches non-1Z rows to UPS and clears all three warning popups automatically.</p>
+            </article>
+
+            <article class="cap-item">
+              <h3>Instant receipt printing</h3>
+              <p>Press Ctrl+Enter to skip the email popup safely. Use Ctrl+Shift+Enter when emailing.</p>
+            </article>
+
+            <article class="cap-item">
+              <h3>Caps Lock and cutoff protection</h3>
+              <p>Catches scans before PostalMate's 70-character cutoff and fixes inverted Caps Lock.</p>
+            </article>
+          </div>
+
+          <div class="blue-visual">
+            <figure class="photo-frame photo-dark">
+              <img src="./assets/thermal-qr-print.jpg" alt="White desktop thermal printer dispensing a crisp 4x6 return label with QR code and barcode on a deep postal blue surface" width="1200" height="800" loading="lazy">
+            </figure>
+
+            <p class="route-summary">
+              Supports Amazon No Box, Amazon Customer Packed, Happy Returns, UNPK, and UPS 1Z QRs.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-rush">
+      <div class="container">
+        <h2>Built for the afternoon rush</h2>
+
+        <div class="rush-split">
+          <figure class="photo-frame photo-light">
+            <img src="./assets/counter-workflow.jpg" alt="Sleek white shipping counter with cobalt blue desk mat, signal red ruler, barcode scanner, thermal printer, and taped parcels" width="1280" height="720" loading="lazy">
+          </figure>
+
+          <div class="rush-list">
+            <article class="rush-item">
+              <h3>Draggable Drop-Off button</h3>
+              <p>Stays docked in the empty shipping margin. One click or Ctrl+Shift+D opens Drop-Off.</p>
+            </article>
+
+            <article class="rush-item">
+              <h3>Auto-filtered Ship-To lists</h3>
+              <p>Checks "Show only records for this customer" automatically while keeping search focused.</p>
+            </article>
+
+            <article class="rush-item">
+              <h3>Quiet system tray app</h3>
+              <p>Runs silently in the background. QR Hub hides from Alt+Tab and closes when you click away.</p>
+            </article>
+
+            <article class="rush-item">
+              <h3>Survives PostalMate restarts</h3>
+              <p>Reconnects hooks and overlays automatically whenever PostalMate closes and reopens.</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-shortcuts" id="shortcuts">
+      <div class="container">
+        <div class="shortcuts-top">
+          <h2>Hands on the keyboard. Eyes on the line.</h2>
+
+          <div class="filter-bar" role="tablist" aria-label="Filter shortcuts by screen">
+            <button class="filter-btn" type="button" role="tab" aria-selected="true" data-filter="all">All</button>
+            <button class="filter-btn" type="button" role="tab" aria-selected="false" data-filter="dropoff">Drop-Off</button>
+            <button class="filter-btn" type="button" role="tab" aria-selected="false" data-filter="qrhub">QR Hub</button>
+            <button class="filter-btn" type="button" role="tab" aria-selected="false" data-filter="shipping">Shipping</button>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="hotkey-table">
+            <thead>
+              <tr>
+                <th scope="col">Key</th>
+                <th scope="col">Screen</th>
+                <th scope="col">Action</th>
+              </tr>
+            </thead>
+            <tbody id="hotkey-body">
+              <tr data-scope="dropoff qrhub">
+                <td><kbd class="keycap">F3</kbd></td>
+                <td>Drop-Off / QR Hub</td>
+                <td>Open or close QR Hub</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">Ctrl + Enter</kbd></td>
+                <td>Drop-Off</td>
+                <td>Record and print receipt immediately</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">Ctrl + Shift + Enter</kbd></td>
+                <td>Drop-Off</td>
+                <td>Record and send email receipt</td>
+              </tr>
+              <tr data-scope="shipping">
+                <td><kbd class="keycap">Ctrl + Shift + D</kbd></td>
+                <td>Main / Mid-shipment</td>
+                <td>Jump to Drop-Off without canceling shipment</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">F4</kbd></td>
+                <td>Drop-Off</td>
+                <td>Open carrier dropdown on active row</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">F2</kbd> / <kbd class="keycap">Ctrl + L</kbd></td>
+                <td>Drop-Off</td>
+                <td>Jump cursor to tracking scan box</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">Ctrl + Q</kbd></td>
+                <td>Drop-Off</td>
+                <td>Open PostalMate native QR label dialog</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">Ctrl + R</kbd></td>
+                <td>Drop-Off</td>
+                <td>Toggle Print / No Receipt</td>
+              </tr>
+              <tr data-scope="dropoff">
+                <td><kbd class="keycap">Ctrl + D</kbd></td>
+                <td>Drop-Off</td>
+                <td>Delete selected drop-off row</td>
+              </tr>
+              <tr data-scope="qrhub">
+                <td><kbd class="keycap">Y</kbd> / <kbd class="keycap">N</kbd></td>
+                <td>QR Hub</td>
+                <td>Confirm Customer Packed or Happy Return prompts</td>
+              </tr>
+              <tr data-scope="dropoff qrhub">
+                <td><kbd class="keycap">Esc</kbd></td>
+                <td>Drop-Off / QR Hub</td>
+                <td>Close QR Hub or exit Drop-Off screen</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-safety" id="safety">
+      <div class="container">
+        <h2>Zero risk to PostalMate</h2>
+
+        <div class="safety-grid">
+          <article class="safety-item">
+            <h3>No binary patches</h3>
+            <p>Never modifies or injects into PostalMate or CashMate files.</p>
+          </article>
+
+          <article class="safety-item">
+            <h3>Untouched database</h3>
+            <p>Never writes to Firebird. Commissions and QuickBooks stay safe.</p>
+          </article>
+
+          <article class="safety-item">
+            <h3>Single Windows app</h3>
+            <p>One fast native app for Windows 10 and 11. Zero extra runtimes.</p>
+          </article>
+
+          <article class="safety-item">
+            <h3>Verified auto-updates</h3>
+            <p>Updates straight from GitHub Releases with SHA-256 verification.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-contact" id="contact">
+      <div class="container contact-inner">
+        <div class="contact-copy">
+          <h2>Ready to speed up your store?</h2>
+          <p>Questions, store rollout help, or custom feature requests? Email me directly.</p>
+        </div>
+
+        <div class="contact-controls">
+          <a class="btn-red" href="mailto:domino1600@proton.me?subject=PostalPro%20Store%20Inquiry">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="2.5" y="4" width="15" height="12" rx="2" stroke="currentColor" stroke-width="1.9"/>
+              <path d="M3.5 5.5L10 10.5L16.5 5.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            Send an Email
+          </a>
+          <button class="copy-link" type="button" id="copy-email" data-email="domino1600@proton.me">
+            Copy email address
+          </button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-brand">PostalPro</span>
+      <div class="footer-links">
+        <a href="https://github.com/KingDomino/PostalPro/releases/latest" target="_blank" rel="noopener">Download latest release</a>
+        <a href="https://github.com/KingDomino/PostalPro" target="_blank" rel="noopener">GitHub</a>
+        <a href="mailto:domino1600@proton.me">domino1600@proton.me</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
