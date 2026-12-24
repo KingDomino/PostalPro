@@ -1,4 +1,4 @@
-name: Release Postal Pro (Windows x64 & ARM64)
+name: Release Postal Pro (Windows x64)
 
 on:
   push:
@@ -21,10 +21,6 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             asset_name: PostalPro-windows-x64.exe
-          - arch_label: windows-arm64
-            os: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            asset_name: PostalPro-windows-arm64.exe
 
     runs-on: ${{ matrix.os }}
     defaults:
@@ -82,7 +78,7 @@ jobs:
       - name: Generate SHA-256 checksums.txt
         working-directory: release-artifacts
         run: |
-          sha256sum PostalPro-windows-x64.exe PostalPro-windows-arm64.exe > checksums.txt
+          sha256sum PostalPro-windows-x64.exe > checksums.txt
           cat checksums.txt
 
       - name: Upload checksums artifact
@@ -101,5 +97,4 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/PostalPro-windows-x64.exe
-            release-artifacts/PostalPro-windows-arm64.exe
             release-artifacts/checksums.txt
