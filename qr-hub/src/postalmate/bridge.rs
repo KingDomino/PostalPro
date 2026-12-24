@@ -30,7 +30,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, IsWindowEnabled, SendInput, SetFocus,
     ToUnicodeEx, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY,
-    VK_CAPITAL, VK_DOWN, VK_MENU, VK_RETURN, VK_SHIFT,
+    VK_CAPITAL, VK_DOWN, VK_F2, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW,
@@ -1947,30 +1947,62 @@ fn set_active_row_carrier_to_ups(
         ));
     }
 
-    // Click 1: select the Carrier cell on the active row.
+    let wait_for_inplace = |max_ms: u64| -> HWND {
+        let deadline = Instant::now() + Duration::from_millis(max_ms);
+        loop {
+            let h = find_grid_inplace_editor(grid_hwnd);
+            if !h.0.is_null() && is_inplace_in_carrier_col(h, grid_rect, start_ratio, end_ratio) {
+                return h;
+            }
+            if Instant::now() >= deadline {
+                return HWND(std::ptr::null_mut());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    // Click 1: focus TDBGrid and select the Carrier cell on the active row.
     send_tagged_click(carrier_x, carrier_y);
-    thread::sleep(Duration::from_millis(70));
+    let mut inplace = wait_for_inplace(350);
 
     // Click 2 (if needed): enter TDBGridInplaceEdit mode in the Carrier column.
-    let mut inplace = find_grid_inplace_editor(grid_hwnd);
-    if inplace.0.is_null() || !is_inplace_in_carrier_col(inplace, grid_rect, start_ratio, end_ratio)
-    {
-        send_tagged_click(carrier_x, carrier_y);
-        thread::sleep(Duration::from_millis(70));
-        inplace = find_grid_inplace_editor(grid_hwnd);
+    // Offset x slightly (+8 px) so Windows never coalesces Click 2 into WM_LBUTTONDBLCLK.
+    if inplace.0.is_null() {
+        send_tagged_click(carrier_x + 8, carrier_y);
+        inplace = wait_for_inplace(450);
     }
 
-    if inplace.0.is_null() || !is_inplace_in_carrier_col(inplace, grid_rect, start_ratio, end_ratio)
-    {
+    // Fallback: press F2 (standard Delphi TDBGrid edit-mode key) if inplace still hasn't opened.
+    if inplace.0.is_null() {
+        send_tagged_key(VK_F2);
+        inplace = wait_for_inplace(300);
+    }
+
+    if inplace.0.is_null() {
+        let raw_inplace = find_grid_inplace_editor(grid_hwnd);
         log_bridge(&format!(
             "auto_ups: failed to open TDBGridInplaceEdit at ({carrier_x},{carrier_y}) inplace=0x{:X}",
-            inplace.0 as usize
+            raw_inplace.0 as usize
         ));
         if had_prev {
             let _ = unsafe { SetCursorPos(prev_cursor.x, prev_cursor.y) };
         }
         return false;
     }
+
+    let wait_for_popup = |max_ms: u64| -> HWND {
+        let deadline = Instant::now() + Duration::from_millis(max_ms);
+        loop {
+            let h = find_visible_grid_popup(pm_pid);
+            if !h.0.is_null() {
+                return h;
+            }
+            if Instant::now() >= deadline {
+                return HWND(std::ptr::null_mut());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
 
     // Open the TPopupDataList dropdown via the right-edge dropdown arrow of TDBGridInplaceEdit
     // (Alt+Down as fallback).
@@ -1979,15 +2011,13 @@ fn set_active_row_carrier_to_ups(
         if let Some(ir) = get_window_rect(inplace) {
             if ir.right - ir.left > 16 {
                 send_tagged_click(ir.right - 9, (ir.top + ir.bottom) / 2);
-                thread::sleep(Duration::from_millis(90));
-                popup = find_visible_grid_popup(pm_pid);
+                popup = wait_for_popup(400);
             }
         }
     }
     if popup.0.is_null() {
         send_tagged_alt_down();
-        thread::sleep(Duration::from_millis(90));
-        popup = find_visible_grid_popup(pm_pid);
+        popup = wait_for_popup(400);
     }
 
     if popup.0.is_null() {
