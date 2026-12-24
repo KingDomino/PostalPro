@@ -400,7 +400,7 @@ fn printer_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         ui,
         egui::vec2(ui.available_width(), 32.0),
         test_label,
-        font_semibold(13.0),
+        font_semibold(12.5),
         test_style,
     )
     .clicked()
@@ -515,8 +515,6 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         "Integration paused"
     } else if app.postalmate_status.dropoff_open {
         "PostalMate: Connected \u{2022} Drop-Off screen active"
-    } else if app.postalmate_status.mid_shipment_ready {
-        "PostalMate: Connected \u{2022} Mid-shipment (Ctrl+Shift+D opens Drop-Off)"
     } else if app.postalmate_status.postalmate_running {
         "PostalMate: Connected \u{2022} Press F3 on Drop-Off for QR Hub"
     } else {
@@ -611,15 +609,6 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         }
         if ui
             .checkbox(
-                &mut app.config.postalmate.show_quick_dropoff_button,
-                "Show mid-shipment floating Drop-Off button (Ctrl+Shift+D)",
-            )
-            .changed()
-        {
-            *changed = true;
-        }
-        if ui
-            .checkbox(
                 &mut app.config.postalmate.show_other_activities_settings_button,
                 "Show 'Postal Pro Settings' button on Other Activities tab",
             )
@@ -652,8 +641,6 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
             app.config.postalmate.hud_offset_y = 0;
             app.config.postalmate.qr_alias_offset_x = 0;
             app.config.postalmate.qr_alias_offset_y = 0;
-            app.config.postalmate.quick_dropoff_offset_x = 0;
-            app.config.postalmate.quick_dropoff_offset_y = 0;
             app.config.postalmate.pmtools_check_all_offset_x = 0;
             app.config.postalmate.pmtools_check_all_offset_y = 0;
             *changed = true;
@@ -711,7 +698,6 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 for (keys, desc) in [
                     ("F3", "Toggle Postal Pro (QR Hub) \u{2194} PostalMate"),
-                    ("Ctrl+Shift+D", "Open Drop-Off (home screen or mid-shipment)"),
                     ("Ctrl+Enter", "Record & Print immediately (skips email popup)"),
                     ("Ctrl+Shift+Enter", "Record & show Receipt Options (email)"),
                     ("Ctrl+Q / Ctrl+R", "PostalMate QR label / Toggle Print vs No Receipt"),

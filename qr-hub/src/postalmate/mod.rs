@@ -1,8 +1,8 @@
 //! PostalMate (`PM_Win.exe`) integration: direct tracking/RMA injection, automatic UPS
 //! carrier override & warning confirmation for non-1Z QR scans, seamless QR interception
-//! on the Drop-Off scan box, keyboard shortcuts, `F4` carrier dropdown opener,
-//! mid-shipment Drop-Off launcher, verified `Receipt Options` (`TFormPMReceiptPrintConfirm`)
-//! auto-skip, `F3` Postal Pro summon, Windows system tray icon, and native Win32
+//! on the Drop-Off scan box, keyboard shortcuts, `F4` carrier dropdown opener, verified
+//! `Receipt Options` (`TFormPMReceiptPrintConfirm`) auto-skip, `F3` Postal Pro summon,
+//! green in-PostalMate update banner, Windows system tray icon, and native Win32
 //! `WS_EX_NOACTIVATE` overlays.
 
 #[cfg(windows)]
@@ -16,11 +16,11 @@ mod pmtools_btn;
 #[cfg(windows)]
 mod qr_alias_btn;
 #[cfg(windows)]
-mod quick_dropoff;
-#[cfg(windows)]
 mod settings_btn;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod update_banner;
 #[cfg(windows)]
 mod worker;
 
@@ -29,12 +29,55 @@ use std::sync::Arc;
 use crate::config::PostalMateConfig;
 use crate::domain::parser::{classify_scan, ScanRoute};
 
+/// Visual state for the green in-PostalMate "Update Available" banner.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UpdateBannerVisual {
+    #[default]
+    Hidden,
+    Available {
+        version: String,
+    },
+    Downloading {
+        version: String,
+        pct: Option<u8>,
+    },
+    Verifying {
+        version: String,
+    },
+    Restarting {
+        version: String,
+    },
+    Failed {
+        version: String,
+    },
+}
+
+impl UpdateBannerVisual {
+    pub fn is_visible(&self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+
+    pub fn is_clickable(&self) -> bool {
+        matches!(self, Self::Available { .. } | Self::Failed { .. })
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        match self {
+            Self::Hidden => None,
+            Self::Available { version }
+            | Self::Downloading { version, .. }
+            | Self::Verifying { version }
+            | Self::Restarting { version }
+            | Self::Failed { version } => Some(version),
+        }
+    }
+}
+
 /// Snapshot of PostalMate & PMTools connection and active screen state for the Postal Pro UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PostalMateStatus {
     pub postalmate_running: bool,
     pub dropoff_open: bool,
-    pub mid_shipment_ready: bool,
     pub pmtools_running: bool,
     pub pmtools_checkout_open: bool,
     pub last_message: Option<String>,
@@ -50,13 +93,13 @@ pub enum PostalMateCommand {
         set_carrier_ups: bool,
         stay_in_qr_hub: bool,
     },
-    SummonPostalMateDropOff,
     DismissQrHubToDropOff,
     HideMainWindow,
     ShowMainWindow,
     NotifyUpdateAvailable {
         version: String,
     },
+    SetUpdateBanner(UpdateBannerVisual),
     Shutdown,
 }
 
@@ -65,7 +108,7 @@ pub enum PostalMateCommand {
 pub enum PostalMateEvent {
     /// Associate pressed `F3` in PostalMate or clicked **QR Hub [F3]** on the docked HUD.
     SummonQrHub,
-    /// Ephemeral QR Hub was auto-dismissed (e.g. user clicked outside it or pressed F3).
+    /// Ephemeral QR Hub window was auto-dismissed on focus loss or F3.
     HideWindow,
     /// User chose **Settings** from the system tray menu.
     OpenSettings,
@@ -73,6 +116,10 @@ pub enum PostalMateEvent {
     OpenPostalMateSettings,
     /// User chose **Check for Updates** from the system tray menu.
     CheckForUpdates,
+    /// Periodic quiet background update check triggered from the always-running Win32 timer.
+    BackgroundUpdateCheck,
+    /// User clicked the green **Update Available** banner inside PostalMate.
+    InstallUpdateFromBanner,
     /// User chose **Exit Postal Pro** from the system tray menu.
     ExitRequested,
     /// An unambiguous return QR (`AFNLFBF|`, `AFNLF|`, `HR|`, `UNPK-`) was scanned

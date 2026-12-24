@@ -21,6 +21,7 @@ use postal_annex_qr_scanner::domain::{
 use postal_annex_qr_scanner::installer;
 use postal_annex_qr_scanner::postalmate::{
     should_set_ups_carrier, PostalMateCommand, PostalMateEvent, PostalMateHandle, PostalMateStatus,
+    UpdateBannerVisual,
 };
 use postal_annex_qr_scanner::printer::{PrintEvent, PrintWorker};
 use postal_annex_qr_scanner::qr::{
@@ -423,10 +424,14 @@ impl ScannerApp {
         if let Some(update) = self.available_update.clone() {
             self.installing_update = true;
             self.update_banner_dismissed = false;
+            let version = update.version.clone();
             self.update_phase = UpdatePhase::Downloading {
                 downloaded: 0,
                 total: None,
             };
+            self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                UpdateBannerVisual::Downloading { version, pct: None },
+            ));
             self.update_worker.install(update);
         }
     }
@@ -613,6 +618,23 @@ impl ScannerApp {
                 self.window_view = WindowView::Settings;
                 self.focus_egui_viewport(ctx);
             }
+            PostalMateEvent::BackgroundUpdateCheck => {
+                if self.config.auto_check_updates
+                    && !self.installing_update
+                    && self.available_update.is_none()
+                    && self.update_phase != UpdatePhase::Checking
+                {
+                    self.update_worker.check(
+                        self.config.github_repo.trim().to_string(),
+                        self.config.update_channel,
+                        true,
+                        None,
+                    );
+                }
+            }
+            PostalMateEvent::InstallUpdateFromBanner => {
+                self.start_update_install();
+            }
             PostalMateEvent::ExitRequested => {
                 self.allow_exit = true;
                 self.save_config_now();
@@ -670,27 +692,60 @@ impl ScannerApp {
             UpdateEvent::UpToDate { .. } => {
                 self.update_phase = UpdatePhase::UpToDate;
                 self.available_update = None;
+                self.postalmate
+                    .send(PostalMateCommand::SetUpdateBanner(UpdateBannerVisual::Hidden));
             }
             UpdateEvent::Available(update) => {
                 self.update_phase = UpdatePhase::Available;
                 let version = update.version.clone();
                 self.available_update = Some(update);
                 self.update_banner_dismissed = false;
+                self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                    UpdateBannerVisual::Available {
+                        version: version.clone(),
+                    },
+                ));
                 self.postalmate
                     .send(PostalMateCommand::NotifyUpdateAvailable { version });
             }
             UpdateEvent::DownloadProgress { downloaded, total } => {
                 self.installing_update = true;
                 self.update_phase = UpdatePhase::Downloading { downloaded, total };
+                if let Some(version) = self.available_update.as_ref().map(|u| u.version.clone()) {
+                    let pct = total
+                        .filter(|&t| t > 0)
+                        .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+                    self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                        UpdateBannerVisual::Downloading { version, pct },
+                    ));
+                }
             }
             UpdateEvent::Verifying => {
                 self.update_phase = UpdatePhase::Verifying;
+                if let Some(version) = self.available_update.as_ref().map(|u| u.version.clone()) {
+                    self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                        UpdateBannerVisual::Verifying { version },
+                    ));
+                }
             }
             UpdateEvent::ReadyToRestart => {
                 self.update_phase = UpdatePhase::ReadyToRestart;
+                if let Some(version) = self.available_update.as_ref().map(|u| u.version.clone()) {
+                    self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                        UpdateBannerVisual::Restarting { version },
+                    ));
+                }
                 self.allow_exit = true;
                 self.save_config_now();
+                // Tear down hooks, overlays, and tray icon immediately, then guarantee process
+                // termination even when the eframe window is hidden in the system tray so the
+                // updated executable relaunches cleanly after the admin UAC prompt.
+                self.postalmate.send(PostalMateCommand::Shutdown);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    std::process::exit(0);
+                });
             }
             UpdateEvent::ChangelogsLoaded(entries) => {
                 if !entries.is_empty() {
@@ -717,6 +772,11 @@ impl ScannerApp {
                 self.installing_update = false;
                 self.update_banner_dismissed = false;
                 self.update_phase = UpdatePhase::InstallFailed(message);
+                if let Some(version) = self.available_update.as_ref().map(|u| u.version.clone()) {
+                    self.postalmate.send(PostalMateCommand::SetUpdateBanner(
+                        UpdateBannerVisual::Failed { version },
+                    ));
+                }
             }
         }
     }
@@ -1827,10 +1887,9 @@ impl eframe::App for ScannerApp {
         // of terminating Postal Pro. Only Tray -> Exit Postal Pro or Auto-Update sets `allow_exit`.
         if cfg!(windows) && ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.window_view == WindowView::QrHub {
-                self.dismiss_qr_hub_to_dropoff(ctx);
-            } else {
-                self.hide_to_tray(ctx);
+            match self.window_view {
+                WindowView::QrHub => self.dismiss_qr_hub_to_dropoff(ctx),
+                WindowView::Settings | WindowView::Hidden => self.hide_to_tray(ctx),
             }
             return;
         }

@@ -106,9 +106,8 @@ All PostalMate automation, QR Hub scanning/printing, system tray lifecycle, inst
 * **`mod.rs`** — Cross-platform `PostalMateHandle`, `PostalMateCommand`, `PostalMateEvent`, `PostalMateStatus`, `should_auto_intercept_in_postalmate()`, `is_streaming_qr_prefix()`, and `should_set_ups_carrier()`.
 * **`bridge.rs`** — Resilient Win32 PostalMate controller:
   * **Close/Reopen Resilience:** Timeout-safe cross-process `SendMessageTimeoutW(..., SMTO_ABORTIFHUNG | SMTO_BLOCK, 50ms)` + `IsHungAppWindow` checks prevent low-level hook eviction when `PM_Win.exe` exits or hangs; multi-PID discovery prefers the PID with active `TForm*` windows; `reset_for_restart()` clears cached HWNDs on PID transitions.
-  * **Mid-Shipment Drop-Off Discovery:** Reads `TFormMainShip`'s hidden `File → New Shipment → Drop-Off` menu command ID and tracks active shipping forms while ignoring hover tooltips/shadows (`THintWindow`, `SysShadow`, `MicrosoftWindowsTooltip`, `tooltips_class32`, `WS_EX_TRANSPARENT`, `WS_EX_NOACTIVATE`) so customer-list hover hints never hide the floating Drop-Off button.
   * **Ship-To Customer Filter Auto-Check (`TFormShipToFindMain`):** One-time per-visit check (~180 ms settle delay) that checks `"Show only records for this customer"` if unchecked (leaving manual unchecking alone afterward and preserving search box focus).
-  * **Other Activities Tab Placement:** Tracks `TFormMainShip` → `TTabSheet` `"Other Activities"` and footer `TPanel` to anchor the `"Postal Pro Settings"` button cleanly in the whitespace below the 5 pre-existing buttons.
+  * **Other Activities Tab Placement & Home/All-Screen Update Banner (`settings_btn.rs`, `update_banner.rs`):** Tracks `TFormMainShip` → `TPageControl`, `TTabSheet` `"Other Activities"`, and footer `TPanel` to anchor `"Postal Pro Settings"` below the 5 buttons and dock the green `"Update Available"` banner directly beside it below the shipping buttons (plus on `TFormDropOff` and all active shipping screens). Clicking the banner downloads, SHA-256 verifies, replaces `PostalPro.exe`, exits cleanly, and relaunches via `explorer.exe`'s non-elevated shell token with `-Verb RunAs` so Windows prompts for Administrator privileges again.
   * **QR Hub → Drop-Off Injection & Auto-UPS Workflow:**
     1. Injects the copied/extracted code into `TrackingEdit` + clicks `OK`.
     2. For `1Z...` codes: skips carrier override (PostalMate already auto-detects UPS).
@@ -119,7 +118,7 @@ All PostalMate automation, QR Hub scanning/printing, system tray lifecycle, inst
        * `#32770` `"Error"` (`"UPS Access Point™ upload failed..."`, verified via background-thread `IUIAutomation` text match).
     5. Automatically restores QR Hub to the foreground after dismissing the warnings so you can keep scanning consecutive QRs until you close it.
 * **`hud.rs`** — Native Win32 GDI `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST` Drop-Off footer HUD bar. Includes **Record + Email**, **QR Hub [F3]**, **PM QR**, **Receipt: PRINT**, **Delete**, **Scan Box**, **Carrier ▾ [F4]**, **No-Email** toggle, and status feedback. (Redundant *Record & Print* button and buggy *1-Click* carrier mouse hook removed; `Ctrl+Enter` and `F4` keybinds preserved.)
-* **`quick_dropoff.rs`** — Native Win32 GDI floating `"Drop-Off / Ctrl+Shift+D"` launcher for mid-shipment screens (ported from legacy C# into Rust).
+* **`update_banner.rs`** — Native Win32 GDI compact green `"Postal Pro vX.Y.Z Available"` banner shown below the shipping buttons beside Settings on `TFormMainShip` and across all PostalMate screens; clicking downloads, verifies, exits, and relaunches with a UAC admin prompt.
 * **`settings_btn.rs`** — Native Win32 GDI `"Postal Pro Settings"` button rendered in the whitespace below the 5 existing buttons on `TFormMainShip` → `"Other Activities"`.
 * **`tray.rs`** — Native Win32 `Shell_NotifyIconW` tray icon, tooltip, update balloon notifications, and right-click menu.
 * **`worker.rs`** — Dedicated Win32 message-pump thread hosting `WH_KEYBOARD_LL` (no `WH_MOUSE_LL`), `SetWinEventHook(EVENT_SYSTEM_DIALOGSTART / EVENT_OBJECT_SHOW)`, 75 ms polling timer, automatic hook reinstallation on PostalMate PID open/restart, and ephemeral QR Hub focus-loss auto-close.
@@ -134,7 +133,7 @@ QR Hub is strictly scoped to PostalMate's Drop-Off screen so it can never clutte
 
 ### 3.4 Postal Pro Settings UI (`qr-hub/src/ui/settings.rs`)
 Dedicated standalone 3-tab Settings window reachable from **Other Activities → Postal Pro Settings** or by clicking the **Postal Pro** system tray icon:
-1. **PostalMate:** Integration enable/disable, Drop-Off HUD, Mid-Shipment Drop-Off button, Receipt Options auto-skip, Ship-To customer filter auto-check, QR Hub auto-inject & UPS carrier switch, UPS warning auto-dismiss, overlay position reset.
+1. **PostalMate:** Integration enable/disable, Drop-Off HUD, Drop-Off `'Amazon/UPS QR Codes'` button, Receipt Options auto-skip, Ship-To customer filter auto-check, QR Hub auto-inject & UPS carrier switch, UPS warning auto-dismiss, PMTools Check All button, overlay position reset.
 2. **QR & Printer:** Thermal printer selection, 4×6 label test print, millimeter alignment offsets.
 3. **Updates & App:** Version info, GitHub repository (`KingDomino/PostalPro`), manual update check & SHA-256 one-click update installer, changelog viewer.
 
@@ -152,7 +151,6 @@ Dedicated standalone 3-tab Settings window reachable from **Other Activities →
 | **`F2`** / **`Ctrl+L`** | `TFormDropOff` | Focus tracking number scan box |
 | **`F4`** | `TFormDropOff` | Jump directly to active row's **Carrier** column and open dropdown |
 | **`Esc`** | `TFormDropOff` | Close Drop-Off screen (only when no modal/dropdown is open) |
-| **`Ctrl+Shift+D`** | `TFormMainShip` & Mid-Shipment | Jump straight into Drop-Off from main hub or mid-shipment screens |
 | **`Y`** / **`N`** | QR Hub Prompt | Fast keyboard confirmation on *Customer Packed* / *Happy Return* prompts |
 
 ---

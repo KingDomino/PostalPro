@@ -60,7 +60,7 @@ fn acquire_single_instance(wait_for_previous: bool) -> Option<SingleInstanceGuar
 
     let mutex_name = to_wide_null(SINGLE_INSTANCE_MUTEX);
     let deadline = if wait_for_previous {
-        Instant::now() + Duration::from_secs(4)
+        Instant::now() + Duration::from_secs(15)
     } else {
         Instant::now()
     };

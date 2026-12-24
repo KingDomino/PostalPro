@@ -45,7 +45,6 @@ pub struct PostalMateConfig {
     pub enabled: bool,
     pub show_dropoff_hud: bool,
     pub show_dropoff_qr_alias_button: bool,
-    pub show_quick_dropoff_button: bool,
     pub show_other_activities_settings_button: bool,
     pub show_pmtools_check_all_button: bool,
     pub auto_skip_email_receipt: bool,
@@ -59,8 +58,6 @@ pub struct PostalMateConfig {
     pub hud_offset_y: i32,
     pub qr_alias_offset_x: i32,
     pub qr_alias_offset_y: i32,
-    pub quick_dropoff_offset_x: i32,
-    pub quick_dropoff_offset_y: i32,
     pub pmtools_check_all_offset_x: i32,
     pub pmtools_check_all_offset_y: i32,
     pub carrier_col_start: f32,
@@ -73,7 +70,6 @@ impl Default for PostalMateConfig {
             enabled: true,
             show_dropoff_hud: true,
             show_dropoff_qr_alias_button: true,
-            show_quick_dropoff_button: true,
             show_other_activities_settings_button: true,
             show_pmtools_check_all_button: true,
             auto_skip_email_receipt: true,
@@ -87,8 +83,6 @@ impl Default for PostalMateConfig {
             hud_offset_y: 0,
             qr_alias_offset_x: 0,
             qr_alias_offset_y: 0,
-            quick_dropoff_offset_x: 0,
-            quick_dropoff_offset_y: 0,
             pmtools_check_all_offset_x: 0,
             pmtools_check_all_offset_y: 0,
             carrier_col_start: 0.565,
@@ -415,6 +409,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cfg.active_printer(), None);
+    }
+
+    #[test]
+    fn legacy_quick_dropoff_fields_are_ignored_cleanly() {
+        let old_json = r#"{
+            "postalmate": {
+                "enabled": true,
+                "show_quick_dropoff_button": true,
+                "quick_dropoff_offset_x": 42,
+                "quick_dropoff_offset_y": -10,
+                "show_dropoff_queue_button": true,
+                "auto_submit_queued_dropoffs": true,
+                "dropoff_queue_offset_x": 12,
+                "dropoff_queue_offset_y": -4,
+                "hud_offset_x": 7
+            }
+        }"#;
+        let cfg: AppConfig =
+            serde_json::from_str(old_json).expect("legacy mid-shipment fields should be ignored");
+        assert!(cfg.postalmate.enabled);
+        assert_eq!(cfg.postalmate.hud_offset_x, 7);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Pure Win32 PostalMate (`PM_Win.exe`) bridge: resilient multi-PID discovery,
 //! timeout-safe cross-process window inspection (never stalls hook threads during
-//! PostalMate close/reopen), mid-shipment Drop-Off launcher, direct tracking/RMA
-//! injection, seamless return-QR interception, `F4` carrier dropdown opener, and
-//! verified `TFormPMReceiptPrintConfirm` (`Receipt Options`) auto-skip.
+//! PostalMate close/reopen), direct tracking/RMA injection, seamless return-QR
+//! interception, `F4` carrier dropdown opener, and verified `TFormPMReceiptPrintConfirm`
+//! (`Receipt Options`) auto-skip.
 
 use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
@@ -29,21 +29,19 @@ use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, IsWindowEnabled, SendInput, SetFocus,
     ToUnicodeEx, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY,
-    VK_CAPITAL, VK_DOWN, VK_MENU, VK_RETURN, VK_SHIFT,
+    KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY, VK_CAPITAL,
+    VK_DOWN, VK_MENU, VK_NUMLOCK, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW,
-    GetCursorPos, GetDlgCtrlID, GetForegroundWindow, GetGUIThreadInfo, GetMenu, GetMenuItemCount,
-    GetMenuItemID, GetMenuStringW, GetParent, GetSubMenu, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
-    IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
-    SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW, WindowFromPoint,
-    GUITHREADINFO, GWL_EXSTYLE, HMENU, MF_BYPOSITION, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-    SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_HIDE,
-    SW_RESTORE, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_COMMAND, WM_GETTEXT,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SETTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetCursorPos, GetDlgCtrlID, GetForegroundWindow, GetGUIThreadInfo, GetMenu, GetParent,
+    GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetCursorPos,
+    SetForegroundWindow, SetWindowLongW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WindowFromPoint, GUITHREADINFO, GWL_EXSTYLE, SMTO_ABORTIFHUNG, SMTO_BLOCK, SPI_GETWORKAREA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_COMMAND, WM_GETTEXT, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_SETTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
 };
 
@@ -68,11 +66,13 @@ pub struct DropOffControls {
     pub dropoff_window: isize,
     pub main_ship_window: isize,
     pub is_main_ship_visible: bool,
-    pub main_dropoff_menu_id: u32,
+    pub main_page_control: isize,
     pub main_other_activities_tab: isize,
     pub main_ship_footer_panel: isize,
     pub active_ship_window: isize,
-    pub active_ship_content_panel: isize,
+    pub active_ship_footer_panel: isize,
+    pub active_ship_footer_left_btn_x: i32,
+    pub active_ship_header_panel: isize,
     pub ship_to_window: isize,
     pub tracking_edit: isize,
     pub ok_button: isize,
@@ -95,18 +95,6 @@ impl DropOffControls {
     pub fn is_shipping_screen_open(&self) -> bool {
         let h = hwnd(self.active_ship_window);
         !h.0.is_null() && unsafe { IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() }
-    }
-
-    pub fn can_open_dropoff_mid_shipment(&self) -> bool {
-        let active = hwnd(self.active_ship_window);
-        let main = hwnd(self.main_ship_window);
-        !self.is_dropoff_open()
-            && !self.is_main_ship_visible
-            && self.is_shipping_screen_open()
-            && unsafe { IsWindowEnabled(active).as_bool() }
-            && !main.0.is_null()
-            && unsafe { IsWindow(main).as_bool() && IsWindowEnabled(main).as_bool() }
-            && self.main_dropoff_menu_id != 0
     }
 
     pub fn is_record_enabled(&self) -> bool {
@@ -210,17 +198,17 @@ impl PostalMateBridge {
         if c.dropoff_window != 0 {
             self.recent_dropoff_until = Some(Instant::now() + Duration::from_secs(10));
             populate_dropoff_children(&mut c);
-        }
-
-        if c.main_ship_window != 0 {
-            c.main_dropoff_menu_id = find_dropoff_menu_command_id(hwnd(c.main_ship_window));
-            if c.is_main_ship_visible && c.dropoff_window == 0 {
-                populate_main_ship_children(&mut c);
+            if c.dropoff_window == self.current.dropoff_window {
+                preserve_live_dropoff_children(&mut c, &self.current);
             }
         }
 
-        if c.dropoff_window == 0 && c.active_ship_window != 0 {
-            populate_active_ship_content_panel(&mut c);
+        if c.main_ship_window != 0 && c.is_main_ship_visible && c.dropoff_window == 0 {
+            populate_main_ship_children(&mut c);
+        }
+
+        if c.dropoff_window == 0 && !c.is_main_ship_visible && c.active_ship_window != 0 {
+            populate_active_ship_chrome(&mut c);
         }
 
         self.dismissed_dialogs
@@ -408,7 +396,8 @@ impl PostalMateBridge {
             return Err("PostalMate is not running".to_string());
         }
 
-        // If Drop-Off is not yet open, open it from the main screen or mid-shipment automatically.
+        // If Drop-Off is not yet open, open it from the main home screen automatically
+        // (never mid-shipment, since PostalMate shares one shipment session).
         if !c.is_dropoff_open() && self.open_dropoff() {
             for _ in 0..24 {
                 thread::sleep(Duration::from_millis(50));
@@ -426,25 +415,6 @@ impl PostalMateBridge {
             return Err("PostalMate has a modal dialog open".to_string());
         }
         Ok(c)
-    }
-
-    pub fn inject_tracking(
-        &mut self,
-        text: &str,
-        set_carrier_ups: bool,
-        stay_in_qr_hub: bool,
-        app_hwnd: HWND,
-        cfg: &PostalMateConfig,
-    ) -> Result<String, String> {
-        let c = self.prepare_dropoff_for_inject()?;
-        execute_inject_tracking(
-            c,
-            text,
-            set_carrier_ups,
-            stay_in_qr_hub,
-            app_hwnd.0 as isize,
-            cfg,
-        )
     }
 
     pub fn trigger_record(&mut self, request_email_popup: bool) -> Option<String> {
@@ -550,9 +520,8 @@ impl PostalMateBridge {
         Some("Scan box focused".to_string())
     }
 
-    /// Opens PostalMate's Drop-Off screen either from the visible main shipping screen
-    /// or mid-shipment (without canceling an in-progress package) via `TFormMainShip`'s
-    /// `File -> New Shipment -> Drop-Off` menu command.
+    /// Opens PostalMate's Drop-Off screen strictly from the visible main shipping screen
+    /// (`TFormMainShip`) when no shipment is in progress — never mid-shipment.
     pub fn open_dropoff(&mut self) -> bool {
         let c = self.refresh();
         if c.is_dropoff_open() {
@@ -560,48 +529,28 @@ impl PostalMateBridge {
             return true;
         }
 
-        if c.is_main_ship_visible && c.main_ship_window != 0 {
-            let main = hwnd(c.main_ship_window);
-            if unsafe { !IsWindowEnabled(main).as_bool() } {
-                return false;
-            }
-            if c.main_dropoff_button != 0 {
-                let btn = hwnd(c.main_dropoff_button);
-                if unsafe { IsWindowEnabled(btn).as_bool() } {
-                    let _ = unsafe { PostMessageW(btn, BM_CLICK, WPARAM(0), LPARAM(0)) };
-                    focus_dropoff_when_ready_async(c.process_id);
-                    return true;
-                }
-            }
-            if c.main_dropoff_menu_id != 0 {
-                let _ = unsafe {
-                    PostMessageW(
-                        main,
-                        WM_COMMAND,
-                        WPARAM(c.main_dropoff_menu_id as usize),
-                        LPARAM(0),
-                    )
-                };
-                focus_dropoff_when_ready_async(c.process_id);
-                return true;
-            }
+        if !can_open_dropoff_from_home(
+            false,
+            c.is_main_ship_visible,
+            c.main_ship_window,
+            c.is_shipping_screen_open(),
+            self.has_open_modal_over_main_ship(),
+        ) {
             return false;
         }
 
-        if c.can_open_dropoff_mid_shipment() && !self.has_open_modal_over_shipping_screen() {
-            let main = hwnd(c.main_ship_window);
-            let _ = unsafe {
-                PostMessageW(
-                    main,
-                    WM_COMMAND,
-                    WPARAM(c.main_dropoff_menu_id as usize),
-                    LPARAM(0),
-                )
-            };
-            focus_dropoff_when_ready_async(c.process_id);
-            return true;
+        let main = hwnd(c.main_ship_window);
+        if unsafe { !IsWindowEnabled(main).as_bool() } {
+            return false;
         }
-
+        if c.main_dropoff_button != 0 {
+            let btn = hwnd(c.main_dropoff_button);
+            if unsafe { IsWindowEnabled(btn).as_bool() } {
+                let _ = unsafe { PostMessageW(btn, BM_CLICK, WPARAM(0), LPARAM(0)) };
+                focus_dropoff_when_ready_async(c.process_id);
+                return true;
+            }
+        }
         false
     }
 
@@ -1488,52 +1437,6 @@ fn select_active_postalmate_pid(pids: &[u32]) -> u32 {
     best_pid
 }
 
-fn find_dropoff_menu_command_id(main_ship_window: HWND) -> u32 {
-    let h_menu = unsafe { GetMenu(main_ship_window) };
-    if h_menu.0.is_null() {
-        return 0;
-    }
-    let file_sub = find_submenu_by_caption(h_menu, "File");
-    if file_sub.0.is_null() {
-        return 0;
-    }
-    let new_ship_sub = find_submenu_by_caption(file_sub, "New Shipment");
-    if new_ship_sub.0.is_null() {
-        return 0;
-    }
-    let count = unsafe { GetMenuItemCount(new_ship_sub) };
-    for i in 0..count {
-        let cap = get_menu_item_caption(new_ship_sub, i);
-        if cap.eq_ignore_ascii_case("Drop-Off") || cap.eq_ignore_ascii_case("Drop Off") {
-            let id = unsafe { GetMenuItemID(new_ship_sub, i) };
-            if id != 0 && id != u32::MAX {
-                return id;
-            }
-        }
-    }
-    0
-}
-
-fn find_submenu_by_caption(h_menu: HMENU, target: &str) -> HMENU {
-    let count = unsafe { GetMenuItemCount(h_menu) };
-    for i in 0..count {
-        if get_menu_item_caption(h_menu, i).eq_ignore_ascii_case(target) {
-            return unsafe { GetSubMenu(h_menu, i) };
-        }
-    }
-    HMENU(std::ptr::null_mut())
-}
-
-fn get_menu_item_caption(h_menu: HMENU, pos: i32) -> String {
-    let mut buf = [0u16; 256];
-    let len = unsafe { GetMenuStringW(h_menu, pos as u32, Some(&mut buf), MF_BYPOSITION) };
-    if len <= 0 {
-        String::new()
-    } else {
-        normalize_caption(&String::from_utf16_lossy(&buf[..len as usize]))
-    }
-}
-
 fn find_ship_to_customer_only_checkbox(ship_to_form: HWND) -> HWND {
     for h in enum_child_windows(ship_to_form) {
         if unsafe { !IsWindowVisible(h).as_bool() } {
@@ -1549,46 +1452,15 @@ fn find_ship_to_customer_only_checkbox(ship_to_form: HWND) -> HWND {
     HWND(std::ptr::null_mut())
 }
 
-fn populate_active_ship_content_panel(c: &mut DropOffControls) {
-    let active = hwnd(c.active_ship_window);
-    if get_window_rect(active).is_none() {
-        return;
-    }
-    let mut best_panel: isize = 0;
-    let mut best_area: i64 = 0;
-
-    for h in enum_child_windows(active) {
-        let parent = unsafe { GetParent(h).unwrap_or(HWND(std::ptr::null_mut())) };
-        if parent != active {
-            continue;
-        }
-        if unsafe { !IsWindowVisible(h).as_bool() } {
-            continue;
-        }
-        if get_class_name(h) != "TPanel" {
-            continue;
-        }
-        let Some(r) = get_window_rect(h) else {
-            continue;
-        };
-        let w = r.right - r.left;
-        let h_px = r.bottom - r.top;
-        let area = (w as i64) * (h_px as i64);
-        if w > 400 && h_px > 400 && area > best_area {
-            best_area = area;
-            best_panel = h.0 as isize;
-        }
-    }
-    c.active_ship_content_panel = best_panel;
-}
-
 fn populate_main_ship_children(c: &mut DropOffControls) {
     for h in enum_child_windows(hwnd(c.main_ship_window)) {
         if unsafe { !IsWindowVisible(h).as_bool() } {
             continue;
         }
         let cls = get_class_name(h);
-        if cls == "TBitBtn" {
+        if cls == "TPageControl" && c.main_page_control == 0 {
+            c.main_page_control = h.0 as isize;
+        } else if cls == "TBitBtn" {
             let txt = normalize_caption(&get_window_text_safe(h)).to_ascii_lowercase();
             if c.main_dropoff_button == 0 && txt.contains("drop-off") {
                 c.main_dropoff_button = h.0 as isize;
@@ -1604,6 +1476,61 @@ fn populate_main_ship_children(c: &mut DropOffControls) {
             if txt.eq_ignore_ascii_case("Other Activities") {
                 c.main_other_activities_tab = h.0 as isize;
             }
+        }
+    }
+}
+
+/// Discovers the bottom footer panel (and leftmost visible button inside it) plus top
+/// scale header panel on an active non-Home PostalMate screen so the update banner docks
+/// cleanly in open space without covering buttons or tables.
+fn populate_active_ship_chrome(c: &mut DropOffControls) {
+    let form = hwnd(c.active_ship_window);
+    let mut footer_panel: isize = 0;
+    let mut header_panel: isize = 0;
+
+    for h in enum_child_windows(form) {
+        if unsafe { !IsWindowVisible(h).as_bool() } {
+            continue;
+        }
+        let cls = get_class_name(h);
+        if footer_panel == 0 && cls == "TBitBtn" {
+            let txt = normalize_caption(&get_window_text_safe(h)).to_ascii_lowercase();
+            if matches!(txt.as_str(), "help" | "cancel" | "next" | "back" | "close") {
+                if let Ok(parent) = unsafe { GetParent(h) } {
+                    if !parent.0.is_null() && get_class_name(parent) == "TPanel" {
+                        footer_panel = parent.0 as isize;
+                    }
+                }
+            }
+        } else if header_panel == 0 && cls == "TPCSScaleDisplay" {
+            if let Ok(parent) = unsafe { GetParent(h) } {
+                if !parent.0.is_null() && get_class_name(parent) == "TPanel" {
+                    header_panel = parent.0 as isize;
+                }
+            }
+        }
+    }
+
+    c.active_ship_footer_panel = footer_panel;
+    c.active_ship_header_panel = header_panel;
+
+    if footer_panel != 0 {
+        let fp = hwnd(footer_panel);
+        let mut min_btn_left = i32::MAX;
+        for ch in enum_child_windows(fp) {
+            if unsafe { !IsWindowVisible(ch).as_bool() } {
+                continue;
+            }
+            if get_class_name(ch) == "TBitBtn" {
+                if let Some(r) = get_window_rect(ch) {
+                    if r.left < min_btn_left {
+                        min_btn_left = r.left;
+                    }
+                }
+            }
+        }
+        if min_btn_left != i32::MAX {
+            c.active_ship_footer_left_btn_x = min_btn_left;
         }
     }
 }
@@ -1651,6 +1578,26 @@ fn populate_dropoff_children(c: &mut DropOffControls) {
             _ => {}
         }
     }
+}
+
+/// Preserves previously discovered `TFormDropOff` child handles across transient ticks
+/// where `PM_Win.exe` is busy (>50ms) validating a barcode and `SendMessageTimeoutW` times
+/// out reading child captions/parent titles.
+fn preserve_live_dropoff_children(dst: &mut DropOffControls, prev: &DropOffControls) {
+    let keep = |dst_slot: &mut isize, prev_val: isize| {
+        if *dst_slot == 0 && prev_val != 0 && unsafe { IsWindow(hwnd(prev_val)).as_bool() } {
+            *dst_slot = prev_val;
+        }
+    };
+    keep(&mut dst.tracking_edit, prev.tracking_edit);
+    keep(&mut dst.ok_button, prev.ok_button);
+    keep(&mut dst.qr_button, prev.qr_button);
+    keep(&mut dst.grid, prev.grid);
+    keep(&mut dst.delete_button, prev.delete_button);
+    keep(&mut dst.no_receipts_checkbox, prev.no_receipts_checkbox);
+    keep(&mut dst.record_button, prev.record_button);
+    keep(&mut dst.close_button, prev.close_button);
+    keep(&mut dst.footer_panel, prev.footer_panel);
 }
 
 fn get_focused_child_in_window(win: HWND) -> HWND {
@@ -1899,6 +1846,12 @@ pub fn execute_inject_tracking(
         drop_en,
         want_ups
     ));
+
+    if !edit_empty && drop_en {
+        return Err(format!(
+            "PostalMate did not accept tracking number {trimmed}"
+        ));
+    }
 
     // Let Delphi finish painting the new row & active-row triangle in TDBGrid.
     thread::sleep(Duration::from_millis(90));
@@ -2514,6 +2467,9 @@ pub fn translate_vk_to_string(vk: u32, scan_code: u32) -> Option<String> {
         if (GetKeyState(VK_CAPITAL.0 as i32) as u16 & 0x0001) != 0 {
             state[VK_CAPITAL.0 as usize] = 0x01;
         }
+        if (GetKeyState(VK_NUMLOCK.0 as i32) as u16 & 0x0001) != 0 {
+            state[VK_NUMLOCK.0 as usize] = 0x01;
+        }
         let layout = GetKeyboardLayout(0);
         let mut buf = [0u16; 8];
         // Flag 0x4 (Windows 10 1607+): do not disturb dead-key keyboard state.
@@ -2526,6 +2482,20 @@ pub fn translate_vk_to_string(vk: u32, scan_code: u32) -> Option<String> {
         }
     }
     None
+}
+
+fn can_open_dropoff_from_home(
+    dropoff_open: bool,
+    main_ship_visible: bool,
+    main_ship_window: isize,
+    shipping_screen_open: bool,
+    modal_over_main_ship: bool,
+) -> bool {
+    !dropoff_open
+        && main_ship_visible
+        && main_ship_window != 0
+        && !shipping_screen_open
+        && !modal_over_main_ship
 }
 
 /// Helper to create a null-terminated `PCWSTR` pointer cleanly.
@@ -2564,5 +2534,21 @@ mod tests {
         assert!(!is_ups_access_point_upload_error(
             "Printer offline or out of paper."
         ));
+    }
+
+    #[test]
+    fn open_dropoff_only_allowed_from_home_screen_never_mid_shipment() {
+        // Home screen visible, no shipment open, no modal -> allowed
+        assert!(can_open_dropoff_from_home(false, true, 0x1000, false, false));
+
+        // Mid-shipment (TFormMainShip hidden, shipping form visible) -> forbidden
+        assert!(!can_open_dropoff_from_home(false, false, 0x1000, true, false));
+        // Even if TFormMainShip were visible while a shipping form is open -> forbidden
+        assert!(!can_open_dropoff_from_home(false, true, 0x1000, true, false));
+        // Modal open over home screen -> forbidden
+        assert!(!can_open_dropoff_from_home(false, true, 0x1000, false, true));
+        // Already on Drop-Off or no main window -> forbidden
+        assert!(!can_open_dropoff_from_home(true, true, 0x1000, false, false));
+        assert!(!can_open_dropoff_from_home(false, true, 0, false, false));
     }
 }
