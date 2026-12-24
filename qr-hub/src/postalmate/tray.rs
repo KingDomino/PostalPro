@@ -40,6 +40,7 @@ const IDM_TOGGLE_QUICK_DROPOFF: usize = 1012;
 const IDM_TOGGLE_SKIP_EMAIL: usize = 1013;
 const IDM_RESET_POSITIONS: usize = 1014;
 const IDM_TOGGLE_PMTOOLS_CHECK_ALL: usize = 1015;
+const IDM_TOGGLE_DROPOFF_QR_ALIAS: usize = 1016;
 const IDM_OPEN_LOG: usize = 1020;
 const IDM_EXIT: usize = 1099;
 
@@ -49,6 +50,7 @@ pub enum TrayAction {
     CheckUpdates,
     ToggleEnabled,
     ToggleHud,
+    ToggleDropOffQrAlias,
     ToggleQuickDropOff,
     ToggleSkipEmail,
     TogglePmToolsCheckAll,
@@ -62,6 +64,7 @@ pub struct TrayMenuState {
     pub status_line: String,
     pub enabled: bool,
     pub show_dropoff_hud: bool,
+    pub show_dropoff_qr_alias: bool,
     pub show_quick_dropoff: bool,
     pub auto_skip_email: bool,
     pub show_pmtools_check_all: bool,
@@ -73,6 +76,7 @@ impl Default for TrayMenuState {
             status_line: "Postal Pro \u{2014} Waiting for PostalMate...".to_string(),
             enabled: true,
             show_dropoff_hud: true,
+            show_dropoff_qr_alias: true,
             show_quick_dropoff: true,
             auto_skip_email: true,
             show_pmtools_check_all: true,
@@ -394,6 +398,16 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayAct
     );
     append_item(
         MF_STRING
+            | if state.show_dropoff_qr_alias {
+                MF_CHECKED
+            } else {
+                MF_UNCHECKED
+            },
+        IDM_TOGGLE_DROPOFF_QR_ALIAS,
+        "Show 'Amazon/UPS QR Codes' Button",
+    );
+    append_item(
+        MF_STRING
             | if state.show_quick_dropoff {
                 MF_CHECKED
             } else {
@@ -450,6 +464,7 @@ unsafe fn show_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayAct
         IDM_CHECK_UPDATES => Some(TrayAction::CheckUpdates),
         IDM_TOGGLE_ENABLED => Some(TrayAction::ToggleEnabled),
         IDM_TOGGLE_HUD => Some(TrayAction::ToggleHud),
+        IDM_TOGGLE_DROPOFF_QR_ALIAS => Some(TrayAction::ToggleDropOffQrAlias),
         IDM_TOGGLE_QUICK_DROPOFF => Some(TrayAction::ToggleQuickDropOff),
         IDM_TOGGLE_SKIP_EMAIL => Some(TrayAction::ToggleSkipEmail),
         IDM_TOGGLE_PMTOOLS_CHECK_ALL => Some(TrayAction::TogglePmToolsCheckAll),

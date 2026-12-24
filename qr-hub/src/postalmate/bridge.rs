@@ -229,23 +229,12 @@ impl PostalMateBridge {
         c
     }
 
-    pub fn is_postalmate_foreground(
-        &self,
-        hud_hwnd: HWND,
-        quick_hwnd: HWND,
-        settings_btn_hwnd: HWND,
-    ) -> bool {
+    pub fn is_postalmate_foreground(&self, overlay_hwnds: &[HWND]) -> bool {
         let fg = unsafe { GetForegroundWindow() };
         if fg.0.is_null() {
             return false;
         }
-        if !hud_hwnd.0.is_null() && fg == hud_hwnd {
-            return true;
-        }
-        if !quick_hwnd.0.is_null() && fg == quick_hwnd {
-            return true;
-        }
-        if !settings_btn_hwnd.0.is_null() && fg == settings_btn_hwnd {
+        if overlay_hwnds.iter().any(|&h| !h.0.is_null() && fg == h) {
             return true;
         }
         if self.current.process_id == 0 {

@@ -602,6 +602,15 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         }
         if ui
             .checkbox(
+                &mut app.config.postalmate.show_dropoff_qr_alias_button,
+                "Drop-Off: Show 'Amazon/UPS QR Codes' button above PostalMate QR button",
+            )
+            .changed()
+        {
+            *changed = true;
+        }
+        if ui
+            .checkbox(
                 &mut app.config.postalmate.show_quick_dropoff_button,
                 "Show mid-shipment floating Drop-Off button (Ctrl+Shift+D)",
             )
@@ -641,6 +650,8 @@ fn postalmate_section(app: &mut ScannerApp, ui: &mut Ui, changed: &mut bool) {
         {
             app.config.postalmate.hud_offset_x = 0;
             app.config.postalmate.hud_offset_y = 0;
+            app.config.postalmate.qr_alias_offset_x = 0;
+            app.config.postalmate.qr_alias_offset_y = 0;
             app.config.postalmate.quick_dropoff_offset_x = 0;
             app.config.postalmate.quick_dropoff_offset_y = 0;
             app.config.postalmate.pmtools_check_all_offset_x = 0;

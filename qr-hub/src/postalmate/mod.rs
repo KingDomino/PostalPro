@@ -14,6 +14,8 @@ mod pmtools;
 #[cfg(windows)]
 mod pmtools_btn;
 #[cfg(windows)]
+mod qr_alias_btn;
+#[cfg(windows)]
 mod quick_dropoff;
 #[cfg(windows)]
 mod settings_btn;

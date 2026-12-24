@@ -39,6 +39,9 @@ use crate::postalmate::pmtools_btn::{
     hide_pmtools_check_all_btn, update_pmtools_check_all_btn, CheckAllVisual,
     PmToolsCheckAllWindow, PMTOOLS_BTN_HEIGHT, PMTOOLS_BTN_WIDTH,
 };
+use crate::postalmate::qr_alias_btn::{
+    bounds_above_qr_button, hide_qr_alias_btn, update_qr_alias_btn, QrAliasButtonWindow,
+};
 use crate::postalmate::quick_dropoff::{
     hide_quick_dropoff, update_quick_dropoff, QuickDropOffWindow, QUICK_BTN_HEIGHT,
     QUICK_BTN_WIDTH,
@@ -80,6 +83,7 @@ struct WorkerState {
     bridge: PostalMateBridge,
     pmtools: PmToolsBridge,
     hud: Option<HudWindow>,
+    qr_alias_btn: Option<QrAliasButtonWindow>,
     quick_dropoff: Option<QuickDropOffWindow>,
     settings_btn: Option<SettingsButtonWindow>,
     pmtools_btn: Option<PmToolsCheckAllWindow>,
@@ -222,6 +226,13 @@ impl WorkerState {
             .unwrap_or(HWND(std::ptr::null_mut()))
     }
 
+    fn qr_alias_btn_hwnd(&self) -> HWND {
+        self.qr_alias_btn
+            .as_ref()
+            .map(QrAliasButtonWindow::hwnd)
+            .unwrap_or(HWND(std::ptr::null_mut()))
+    }
+
     fn quick_hwnd(&self) -> HWND {
         self.quick_dropoff
             .as_ref()
@@ -298,6 +309,7 @@ pub fn run(
     wake_ui: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let hud = HudWindow::create();
+    let qr_alias_btn = QrAliasButtonWindow::create();
     let quick_dropoff = QuickDropOffWindow::create();
     let settings_btn = SettingsButtonWindow::create();
     let pmtools_btn = PmToolsCheckAllWindow::create();
@@ -336,6 +348,7 @@ pub fn run(
         bridge: PostalMateBridge::new(),
         pmtools: PmToolsBridge::new(),
         hud,
+        qr_alias_btn,
         quick_dropoff,
         settings_btn,
         pmtools_btn,
@@ -422,6 +435,11 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         Hide,
         Update(i32, i32, i32, i32, HudState),
     }
+    enum QrAliasBtnOp {
+        None,
+        Hide,
+        Update(i32, i32, i32, i32),
+    }
     enum QuickOp {
         None,
         Hide,
@@ -440,6 +458,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
 
     let mut should_quit = false;
     let mut hud_op = HudOp::None;
+    let mut qr_alias_btn_op = QrAliasBtnOp::None;
     let mut quick_op = QuickOp::None;
     let mut settings_btn_op = SettingsBtnOp::None;
     let mut pmtools_btn_op = PmToolsBtnOp::None;
@@ -602,6 +621,11 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     st.config.show_dropoff_hud = !st.config.show_dropoff_hud;
                     st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
                 }
+                TrayAction::ToggleDropOffQrAlias => {
+                    st.config.show_dropoff_qr_alias_button =
+                        !st.config.show_dropoff_qr_alias_button;
+                    st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+                }
                 TrayAction::ToggleQuickDropOff => {
                     st.config.show_quick_dropoff_button = !st.config.show_quick_dropoff_button;
                     st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
@@ -618,6 +642,8 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                 TrayAction::ResetOverlayPositions => {
                     st.config.hud_offset_x = 0;
                     st.config.hud_offset_y = 0;
+                    st.config.qr_alias_offset_x = 0;
+                    st.config.qr_alias_offset_y = 0;
                     st.config.quick_dropoff_offset_x = 0;
                     st.config.quick_dropoff_offset_y = 0;
                     st.config.pmtools_check_all_offset_x = 0;
@@ -642,6 +668,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     // eframe's hidden window doesn't process WM_CLOSE right away.
                     st.tray = None;
                     st.hud = None;
+                    st.qr_alias_btn = None;
                     st.quick_dropoff = None;
                     st.settings_btn = None;
                     st.pmtools_btn = None;
@@ -663,6 +690,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
 
         if !st.config.enabled {
             hud_op = HudOp::Hide;
+            qr_alias_btn_op = QrAliasBtnOp::Hide;
             quick_op = QuickOp::Hide;
             settings_btn_op = SettingsBtnOp::Hide;
             pmtools_btn_op = PmToolsBtnOp::Hide;
@@ -672,6 +700,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                         status_line: "Postal Pro \u{2014} Integration Paused".to_string(),
                         enabled: false,
                         show_dropoff_hud: st.config.show_dropoff_hud,
+                        show_dropoff_qr_alias: st.config.show_dropoff_qr_alias_button,
                         show_quick_dropoff: st.config.show_quick_dropoff_button,
                         auto_skip_email: st.config.auto_skip_email_receipt,
                         show_pmtools_check_all: st.config.show_pmtools_check_all_button,
@@ -831,6 +860,24 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             }
         }
 
+        // 5b. Process Drop-Off "Amazon/UPS QR Codes" alias button clicks / drags
+        let (qr_alias_clicked, qr_alias_drag) = st
+            .qr_alias_btn
+            .as_ref()
+            .map(QrAliasButtonWindow::take_events)
+            .unwrap_or_default();
+        if qr_alias_drag.0 != 0 || qr_alias_drag.1 != 0 {
+            st.config.qr_alias_offset_x += qr_alias_drag.0;
+            st.config.qr_alias_offset_y += qr_alias_drag.1;
+            st.emit(PostalMateEvent::ConfigUpdated(st.config.clone()));
+        }
+        if qr_alias_clicked {
+            st.summon_main_window(
+                PostalMateEvent::SummonQrHub,
+                Some("QR Hub opened (Amazon/UPS QR Codes)"),
+            );
+        }
+
         // 6. Process mid-shipment Quick Drop-Off button clicks / drags
         let (quick_clicked, quick_drag) = st
             .quick_dropoff
@@ -977,6 +1024,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     status_line,
                     enabled: st.config.enabled,
                     show_dropoff_hud: st.config.show_dropoff_hud,
+                    show_dropoff_qr_alias: st.config.show_dropoff_qr_alias_button,
                     show_quick_dropoff: st.config.show_quick_dropoff_button,
                     auto_skip_email: st.config.auto_skip_email_receipt,
                     show_pmtools_check_all: st.config.show_pmtools_check_all_button,
@@ -985,14 +1033,18 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
             );
         }
 
-        // 8. Compute HUD, Quick Drop-Off & Other Activities Settings Button placement
-        //    (SetWindowPos/ShowWindow runs AFTER dropping WORKER borrow!)
+        // 8. Compute HUD, Drop-Off QR Alias, Quick Drop-Off & Other Activities Settings Button
+        //    placement (SetWindowPos/ShowWindow runs AFTER dropping WORKER borrow!)
         let hud_hwnd = st.hud_hwnd();
+        let qr_alias_btn_hwnd = st.qr_alias_btn_hwnd();
         let quick_hwnd = st.quick_hwnd();
         let settings_btn_hwnd = st.settings_btn_hwnd();
-        let pm_foreground =
-            st.bridge
-                .is_postalmate_foreground(hud_hwnd, quick_hwnd, settings_btn_hwnd);
+        let pm_foreground = st.bridge.is_postalmate_foreground(&[
+            hud_hwnd,
+            qr_alias_btn_hwnd,
+            quick_hwnd,
+            settings_btn_hwnd,
+        ]);
 
         let should_show_settings_btn = st.config.show_other_activities_settings_button
             && c.is_main_ship_visible
@@ -1021,6 +1073,26 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                 quick_op = QuickOp::Hide;
             } else if let Some((qx, qy)) = compute_quick_dropoff_pos(&c, &st.config) {
                 quick_op = QuickOp::Update(qx, qy);
+            }
+        }
+
+        let should_show_qr_alias = st.config.show_dropoff_qr_alias_button
+            && c.is_dropoff_open()
+            && c.qr_button != 0
+            && unsafe {
+                !IsIconic(hwnd(c.dropoff_window)).as_bool()
+                    && IsWindowVisible(hwnd(c.qr_button)).as_bool()
+            }
+            && !st.bridge.has_open_modal_over_dropoff()
+            && pm_foreground;
+
+        if st.qr_alias_btn.is_some() {
+            if !should_show_qr_alias {
+                qr_alias_btn_op = QrAliasBtnOp::Hide;
+            } else if let Some((ax, ay, aw, ah)) = compute_qr_alias_bounds(&c, &st.config) {
+                qr_alias_btn_op = QrAliasBtnOp::Update(ax, ay, aw, ah);
+            } else {
+                qr_alias_btn_op = QrAliasBtnOp::Hide;
             }
         }
 
@@ -1104,6 +1176,11 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         HudOp::Hide => crate::postalmate::hud::hide_hud(),
         HudOp::Update(x, y, w, h, state) => crate::postalmate::hud::update_hud(x, y, w, h, state),
     }
+    match qr_alias_btn_op {
+        QrAliasBtnOp::None => {}
+        QrAliasBtnOp::Hide => hide_qr_alias_btn(),
+        QrAliasBtnOp::Update(ax, ay, aw, ah) => update_qr_alias_btn(ax, ay, aw, ah),
+    }
     match quick_op {
         QuickOp::None => {}
         QuickOp::Hide => hide_quick_dropoff(),
@@ -1123,6 +1200,17 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
     }
 
     should_quit
+}
+
+fn compute_qr_alias_bounds(
+    c: &DropOffControls,
+    cfg: &PostalMateConfig,
+) -> Option<(i32, i32, i32, i32)> {
+    if c.qr_button == 0 {
+        return None;
+    }
+    let qr_rect = get_window_rect(hwnd(c.qr_button))?;
+    bounds_above_qr_button(qr_rect, cfg.qr_alias_offset_x, cfg.qr_alias_offset_y)
 }
 
 fn compute_pmtools_check_all_bounds(
@@ -1334,12 +1422,15 @@ unsafe extern "system" fn kb_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM
             }
 
             let hud_hwnd = st.hud_hwnd();
+            let qr_alias_btn_hwnd = st.qr_alias_btn_hwnd();
             let quick_hwnd = st.quick_hwnd();
             let settings_btn_hwnd = st.settings_btn_hwnd();
-            if !st
-                .bridge
-                .is_postalmate_foreground(hud_hwnd, quick_hwnd, settings_btn_hwnd)
-            {
+            if !st.bridge.is_postalmate_foreground(&[
+                hud_hwnd,
+                qr_alias_btn_hwnd,
+                quick_hwnd,
+                settings_btn_hwnd,
+            ]) {
                 st.reset_qr_shadow();
                 return false;
             }
