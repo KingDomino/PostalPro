@@ -3,8 +3,10 @@
 //! icon, and resilient PostalMate restart/hook recovery.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -25,9 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::PostalMateConfig;
 use crate::postalmate::bridge::{
-    bring_window_to_front, find_window_by_title, get_window_rect, hide_window, hwnd,
-    is_grid_popup_open, show_window_and_focus, translate_vk_to_string, DropOffControls,
-    PostalMateBridge, SYNTHETIC_TAG,
+    bring_window_to_front, execute_inject_tracking, find_window_by_title, get_window_rect,
+    hide_window, hwnd, is_grid_popup_open, show_window_and_focus, translate_vk_to_string,
+    DropOffControls, PostalMateBridge, SYNTHETIC_TAG,
 };
 use crate::postalmate::hud::{HudAction, HudState, HudWindow};
 use crate::postalmate::quick_dropoff::{
@@ -78,6 +80,7 @@ struct WorkerState {
     qr_hub_open: bool,
     qr_hub_grace_until: Option<Instant>,
     last_qr_hub_inject_at: Option<Instant>,
+    inject_in_progress: Arc<AtomicBool>,
     evt_tx: Sender<PostalMateEvent>,
     wake_ui: Option<Arc<dyn Fn() + Send + Sync>>,
     last_status: PostalMateStatus,
@@ -319,6 +322,7 @@ pub fn run(
         qr_hub_open: false,
         qr_hub_grace_until: None,
         last_qr_hub_inject_at: None,
+        inject_in_progress: Arc::new(AtomicBool::new(false)),
         evt_tx,
         wake_ui,
         last_status: PostalMateStatus::default(),
@@ -435,35 +439,57 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
                     if stay_in_qr_hub {
                         st.qr_hub_open = true;
                         st.last_qr_hub_inject_at = Some(Instant::now());
-                        // Grace period covers UPS dropdown + Confirm + immediate OnlineError.
-                        st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(600));
+                        // Grace period covers async UPS dropdown + Confirm + immediate OnlineError.
+                        st.qr_hub_grace_until = Some(Instant::now() + Duration::from_millis(3500));
                     }
-                    let app_hwnd = st.resolve_app_hwnd();
+                    let app_hwnd_raw = st.resolve_app_hwnd().0 as isize;
                     let cfg_clone = st.config.clone();
-                    match st.bridge.inject_tracking(
-                        &text,
-                        set_carrier_ups,
-                        stay_in_qr_hub,
-                        app_hwnd,
-                        &cfg_clone,
-                    ) {
-                        Ok(msg) => {
-                            if stay_in_qr_hub {
-                                st.qr_hub_grace_until =
-                                    Some(Instant::now() + Duration::from_millis(450));
-                            }
-                            log_pm(&format!(
-                                "inject_tracking: ok set_carrier_ups={set_carrier_ups} stay_in_qr_hub={stay_in_qr_hub}"
-                            ));
+                    match st.bridge.prepare_dropoff_for_inject() {
+                        Ok(controls) => {
+                            let busy = Arc::clone(&st.inject_in_progress);
+                            busy.store(true, Ordering::SeqCst);
+                            let evt_tx = st.evt_tx.clone();
+                            let wake_ui = st.wake_ui.clone();
                             st.set_hud_msg(if set_carrier_ups && cfg_clone.auto_set_ups_carrier {
-                                format!("Injected {text} -> UPS")
+                                format!("Injecting {text} -> UPS...")
                             } else {
-                                format!("Injected {text} -> OK")
+                                format!("Injecting {text}...")
                             });
-                            st.emit(PostalMateEvent::InjectionResult {
-                                text,
-                                injected: true,
-                                message: msg,
+                            thread::spawn(move || {
+                                let res = execute_inject_tracking(
+                                    controls,
+                                    &text,
+                                    set_carrier_ups,
+                                    stay_in_qr_hub,
+                                    app_hwnd_raw,
+                                    &cfg_clone,
+                                );
+                                match res {
+                                    Ok(msg) => {
+                                        log_pm(&format!(
+                                            "inject_tracking: ok set_carrier_ups={set_carrier_ups} stay_in_qr_hub={stay_in_qr_hub}"
+                                        ));
+                                        let _ = evt_tx.send(PostalMateEvent::InjectionResult {
+                                            text,
+                                            injected: true,
+                                            message: msg,
+                                        });
+                                    }
+                                    Err(err) => {
+                                        log_pm(&format!("inject_tracking: err={err}"));
+                                        let _ = evt_tx.send(PostalMateEvent::InjectionResult {
+                                            text,
+                                            injected: false,
+                                            message: err,
+                                        });
+                                    }
+                                }
+                                if let Some(wake) = &wake_ui {
+                                    wake();
+                                }
+                                // Brief settle after show_window_and_focus before clearing busy flag.
+                                thread::sleep(Duration::from_millis(120));
+                                busy.store(false, Ordering::SeqCst);
                             });
                         }
                         Err(err) => {
@@ -658,7 +684,7 @@ fn process_tick(cmd_rx: &Receiver<PostalMateCommand>) -> bool {
         // 4b. Ephemeral QR Hub click-off auto-close: whenever QR Hub is open and loses
         //     foreground focus (and PostalMate does NOT have a modal over Drop-Off that we
         //     are dismissing), close QR Hub immediately so it can never be left open.
-        if st.qr_hub_open {
+        if st.qr_hub_open && !st.inject_in_progress.load(Ordering::SeqCst) {
             let in_grace = st
                 .qr_hub_grace_until
                 .is_some_and(|until| Instant::now() < until);

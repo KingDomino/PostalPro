@@ -30,7 +30,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, IsWindowEnabled, SendInput, SetFocus,
     ToUnicodeEx, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, VIRTUAL_KEY,
-    VK_CAPITAL, VK_DOWN, VK_F2, VK_MENU, VK_RETURN, VK_SHIFT,
+    VK_CAPITAL, VK_DOWN, VK_MENU, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumChildWindows, EnumWindows, GetClassNameW,
@@ -411,19 +411,9 @@ impl PostalMateBridge {
     ///
     /// When `stay_in_qr_hub` is `true`, restores foreground focus right back to `app_hwnd`
     /// (Postal Pro / QR Hub) once done so back-to-back QR scanning stays uninterrupted.
-    pub fn inject_tracking(
-        &mut self,
-        text: &str,
-        set_carrier_ups: bool,
-        stay_in_qr_hub: bool,
-        app_hwnd: HWND,
-        cfg: &PostalMateConfig,
-    ) -> Result<String, String> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err("Empty tracking/RMA string".to_string());
-        }
-
+    /// Prepares Drop-Off controls for injection (opening Drop-Off if needed) without blocking
+    /// the hook thread on long UI automation waits.
+    pub fn prepare_dropoff_for_inject(&mut self) -> Result<DropOffControls, String> {
         let mut c = self.refresh();
         if c.process_id == 0 {
             return Err("PostalMate is not running".to_string());
@@ -446,67 +436,26 @@ impl PostalMateBridge {
         if unsafe { !IsWindowEnabled(hwnd(c.dropoff_window)).as_bool() } {
             return Err("PostalMate has a modal dialog open".to_string());
         }
+        Ok(c)
+    }
 
-        let drop_hwnd = hwnd(c.dropoff_window);
-        let edit_hwnd = hwnd(c.tracking_edit);
-        let ok_hwnd = hwnd(c.ok_button);
-
-        set_edit_text(edit_hwnd, trimmed);
-        thread::sleep(Duration::from_millis(25));
-        let _ = unsafe { PostMessageW(ok_hwnd, BM_CLICK, WPARAM(0), LPARAM(0)) };
-
-        // Wait briefly for PostalMate to ingest the entry into TDBGrid (TrackingEdit clears).
-        for _ in 0..20 {
-            thread::sleep(Duration::from_millis(25));
-            if unsafe { !IsWindowEnabled(drop_hwnd).as_bool() } {
-                break;
-            }
-            if get_window_text_safe(edit_hwnd).trim().is_empty() && c.is_record_enabled() {
-                break;
-            }
-        }
-        // Let Delphi finish painting the new row & active-row triangle in TDBGrid.
-        thread::sleep(Duration::from_millis(80));
-
-        let mut ups_note = "";
-        if set_carrier_ups && cfg.auto_set_ups_carrier && c.grid != 0 {
-            // Only attempt carrier switch if PostalMate didn't pop up an error (e.g. duplicate).
-            if unsafe { IsWindowEnabled(drop_hwnd).as_bool() } {
-                let grid_hwnd = hwnd(c.grid);
-                if set_active_row_carrier_to_ups(
-                    c.process_id,
-                    drop_hwnd,
-                    grid_hwnd,
-                    edit_hwnd,
-                    app_hwnd,
-                    cfg.carrier_col_start,
-                    cfg.carrier_col_end,
-                ) {
-                    ups_note = " (Carrier: UPS)";
-                }
-            }
-        }
-
-        if stay_in_qr_hub && !app_hwnd.0.is_null() && unsafe { IsWindow(app_hwnd).as_bool() } {
-            // Return focus straight back to QR Hub so staff can scan the next QR uninterrupted.
-            thread::sleep(Duration::from_millis(60));
-            show_window_and_focus(app_hwnd);
-        } else if !stay_in_qr_hub {
-            let drop_raw = c.dropoff_window;
-            let edit_raw = c.tracking_edit;
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(120));
-                let drop = hwnd(drop_raw);
-                let edit = hwnd(edit_raw);
-                if unsafe { IsWindow(drop).as_bool() && IsWindowEnabled(drop).as_bool() } {
-                    focus_control(drop, edit);
-                }
-            });
-        }
-
-        Ok(format!(
-            "Injected {trimmed} into PostalMate Drop-Off{ups_note}"
-        ))
+    pub fn inject_tracking(
+        &mut self,
+        text: &str,
+        set_carrier_ups: bool,
+        stay_in_qr_hub: bool,
+        app_hwnd: HWND,
+        cfg: &PostalMateConfig,
+    ) -> Result<String, String> {
+        let c = self.prepare_dropoff_for_inject()?;
+        execute_inject_tracking(
+            c,
+            text,
+            set_carrier_ups,
+            stay_in_qr_hub,
+            app_hwnd.0 as isize,
+            cfg,
+        )
     }
 
     pub fn trigger_record(&mut self, request_email_popup: bool) -> Option<String> {
@@ -1812,29 +1761,34 @@ fn is_ignored_auxiliary_class(cls: &str) -> bool {
 fn send_tagged_click(x: i32, y: i32) {
     unsafe {
         let _ = SetCursorPos(x, y);
-        let inputs = [
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: MOUSEEVENTF_LEFTDOWN,
-                        dwExtraInfo: SYNTHETIC_TAG,
-                        ..zeroed()
-                    },
+    }
+    thread::sleep(Duration::from_millis(10));
+    unsafe {
+        let down = [INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTDOWN,
+                    dwExtraInfo: SYNTHETIC_TAG,
+                    ..zeroed()
                 },
             },
-            INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dwFlags: MOUSEEVENTF_LEFTUP,
-                        dwExtraInfo: SYNTHETIC_TAG,
-                        ..zeroed()
-                    },
+        }];
+        SendInput(&down, size_of::<INPUT>() as i32);
+    }
+    thread::sleep(Duration::from_millis(18));
+    unsafe {
+        let up = [INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_LEFTUP,
+                    dwExtraInfo: SYNTHETIC_TAG,
+                    ..zeroed()
                 },
             },
-        ];
-        SendInput(&inputs, size_of::<INPUT>() as i32);
+        }];
+        SendInput(&up, size_of::<INPUT>() as i32);
     }
 }
 
@@ -1881,6 +1835,117 @@ fn log_bridge(msg: &str) {
     }
 }
 
+/// Executes the full tracking injection + optional UPS carrier switch + QR Hub focus return.
+/// Designed to run off the `WH_KEYBOARD_LL` hook thread so low-level keyboard hooks never stall.
+pub fn execute_inject_tracking(
+    c: DropOffControls,
+    text: &str,
+    set_carrier_ups: bool,
+    stay_in_qr_hub: bool,
+    app_hwnd_raw: isize,
+    cfg: &PostalMateConfig,
+) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Empty tracking/RMA string".to_string());
+    }
+
+    let drop_hwnd = hwnd(c.dropoff_window);
+    let edit_hwnd = hwnd(c.tracking_edit);
+    let ok_hwnd = hwnd(c.ok_button);
+    let app_hwnd = hwnd(app_hwnd_raw);
+
+    let want_ups = set_carrier_ups && cfg.auto_set_ups_carrier && c.grid != 0;
+
+    // If we are about to interact with TDBGrid (UPS carrier switch), temporarily hide QR Hub
+    // BEFORE clicking OK so PostalMate is already foreground and unoccluded throughout.
+    if want_ups
+        && !app_hwnd.0.is_null()
+        && unsafe { IsWindow(app_hwnd).as_bool() && IsWindowVisible(app_hwnd).as_bool() }
+    {
+        hide_window(app_hwnd);
+        thread::sleep(Duration::from_millis(30));
+    }
+    if want_ups {
+        unsafe {
+            let _ = AllowSetForegroundWindow(c.process_id);
+            let _ = BringWindowToTop(drop_hwnd);
+        }
+        bring_window_to_front(drop_hwnd);
+        thread::sleep(Duration::from_millis(35));
+    }
+
+    set_edit_text(edit_hwnd, trimmed);
+    thread::sleep(Duration::from_millis(25));
+    let _ = unsafe { PostMessageW(ok_hwnd, BM_CLICK, WPARAM(0), LPARAM(0)) };
+
+    // Wait up to 1.5s for PostalMate to ingest the entry into TDBGrid (TrackingEdit clears
+    // AND Record enables). First row on a fresh Drop-Off screen can take 500-900ms!
+    let wait_start = Instant::now();
+    let mut retried_ok = false;
+    for _ in 0..60 {
+        thread::sleep(Duration::from_millis(25));
+        if unsafe { !IsWindowEnabled(drop_hwnd).as_bool() } {
+            break;
+        }
+        let edit_empty = get_window_text_safe(edit_hwnd).trim().is_empty();
+        let rec_en = c.is_record_enabled();
+        if edit_empty && rec_en {
+            break;
+        }
+        if !retried_ok && !edit_empty && wait_start.elapsed() >= Duration::from_millis(250) {
+            retried_ok = true;
+            bring_window_to_front(drop_hwnd);
+            let _ = unsafe { PostMessageW(ok_hwnd, BM_CLICK, WPARAM(0), LPARAM(0)) };
+        }
+    }
+    let edit_empty = get_window_text_safe(edit_hwnd).trim().is_empty();
+    let rec_en = c.is_record_enabled();
+    let drop_en = unsafe { IsWindowEnabled(drop_hwnd).as_bool() };
+    log_bridge(&format!(
+        "inject_wait: ms={} edit_empty={} record_en={} drop_en={} want_ups={}",
+        wait_start.elapsed().as_millis(),
+        edit_empty,
+        rec_en,
+        drop_en,
+        want_ups
+    ));
+
+    // Let Delphi finish painting the new row & active-row triangle in TDBGrid.
+    thread::sleep(Duration::from_millis(90));
+
+    let mut ups_note = "";
+    if want_ups && unsafe { IsWindowEnabled(drop_hwnd).as_bool() } && c.is_record_enabled() {
+        let grid_hwnd = hwnd(c.grid);
+        if set_active_row_carrier_to_ups(
+            c.process_id,
+            drop_hwnd,
+            grid_hwnd,
+            edit_hwnd,
+            app_hwnd,
+            cfg.carrier_col_start,
+            cfg.carrier_col_end,
+        ) {
+            ups_note = " (Carrier: UPS)";
+        }
+    }
+
+    if stay_in_qr_hub && !app_hwnd.0.is_null() && unsafe { IsWindow(app_hwnd).as_bool() } {
+        // Return focus straight back to QR Hub so staff can scan the next QR uninterrupted.
+        thread::sleep(Duration::from_millis(60));
+        show_window_and_focus(app_hwnd);
+    } else if !stay_in_qr_hub {
+        thread::sleep(Duration::from_millis(90));
+        if unsafe { IsWindow(drop_hwnd).as_bool() && IsWindowEnabled(drop_hwnd).as_bool() } {
+            focus_control(drop_hwnd, edit_hwnd);
+        }
+    }
+
+    Ok(format!(
+        "Injected {trimmed} into PostalMate Drop-Off{ups_note}"
+    ))
+}
+
 /// Switches the active row's Carrier cell in PostalMate's Drop-Off `TDBGrid` from
 /// `Auto-Detect` to `UPS` by opening `TPopupDataList` and clicking the `UPS` row directly
 /// below the highlighted `Auto-detect` row, then automatically clicks `&Yes` on
@@ -1898,7 +1963,8 @@ fn set_active_row_carrier_to_ups(
         log_bridge("auto_ups: failed to get grid_rect");
         return false;
     };
-    if grid_rect.right - grid_rect.left < 100 {
+    let grid_w = grid_rect.right - grid_rect.left;
+    if grid_w < 100 {
         log_bridge("auto_ups: grid_rect too small");
         return false;
     }
@@ -1906,12 +1972,10 @@ fn set_active_row_carrier_to_ups(
     let mut prev_cursor = POINT::default();
     let had_prev = unsafe { GetCursorPos(&mut prev_cursor).is_ok() };
 
-    // QR Hub is centered directly over TDBGrid's Carrier column (~x=600..1080). Temporarily
-    // hide QR Hub while we interact with TDBGrid so Windows immediately hands foreground to
-    // TFormDropOff and our clicks can NEVER land on the QR Hub window!
-    let hid_app = !app_hwnd.0.is_null()
-        && unsafe { IsWindow(app_hwnd).as_bool() && IsWindowVisible(app_hwnd).as_bool() };
-    if hid_app {
+    // Ensure QR Hub is hidden and TFormDropOff + TDBGrid have foreground/keyboard focus.
+    if !app_hwnd.0.is_null()
+        && unsafe { IsWindow(app_hwnd).as_bool() && IsWindowVisible(app_hwnd).as_bool() }
+    {
         hide_window(app_hwnd);
         thread::sleep(Duration::from_millis(35));
     }
@@ -1920,13 +1984,13 @@ fn set_active_row_carrier_to_ups(
         let _ = AllowSetForegroundWindow(pm_pid);
         let _ = BringWindowToTop(drop_hwnd);
     }
-    bring_window_to_front(drop_hwnd);
-    thread::sleep(Duration::from_millis(60));
+    focus_control(drop_hwnd, grid_hwnd);
+    thread::sleep(Duration::from_millis(50));
 
     let active_y = find_active_grid_row_rel_y(grid_hwnd, grid_rect);
-    let carrier_x = grid_rect.left
-        + ((grid_rect.right - grid_rect.left) as f32 * ((start_ratio + end_ratio) * 0.5)) as i32;
+    let carrier_x = grid_rect.left + (grid_w as f32 * ((start_ratio + end_ratio) * 0.5)) as i32;
     let carrier_y = grid_rect.top + active_y;
+    let direct_arrow_x = grid_rect.left + (grid_w as f32 * (end_ratio - 0.014)) as i32;
 
     // Verify the point is actually over PostalMate (not occluded by another window).
     let hit_hwnd = unsafe {
@@ -1947,49 +2011,6 @@ fn set_active_row_carrier_to_ups(
         ));
     }
 
-    let wait_for_inplace = |max_ms: u64| -> HWND {
-        let deadline = Instant::now() + Duration::from_millis(max_ms);
-        loop {
-            let h = find_grid_inplace_editor(grid_hwnd);
-            if !h.0.is_null() && is_inplace_in_carrier_col(h, grid_rect, start_ratio, end_ratio) {
-                return h;
-            }
-            if Instant::now() >= deadline {
-                return HWND(std::ptr::null_mut());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-    };
-
-    // Click 1: focus TDBGrid and select the Carrier cell on the active row.
-    send_tagged_click(carrier_x, carrier_y);
-    let mut inplace = wait_for_inplace(350);
-
-    // Click 2 (if needed): enter TDBGridInplaceEdit mode in the Carrier column.
-    // Offset x slightly (+8 px) so Windows never coalesces Click 2 into WM_LBUTTONDBLCLK.
-    if inplace.0.is_null() {
-        send_tagged_click(carrier_x + 8, carrier_y);
-        inplace = wait_for_inplace(450);
-    }
-
-    // Fallback: press F2 (standard Delphi TDBGrid edit-mode key) if inplace still hasn't opened.
-    if inplace.0.is_null() {
-        send_tagged_key(VK_F2);
-        inplace = wait_for_inplace(300);
-    }
-
-    if inplace.0.is_null() {
-        let raw_inplace = find_grid_inplace_editor(grid_hwnd);
-        log_bridge(&format!(
-            "auto_ups: failed to open TDBGridInplaceEdit at ({carrier_x},{carrier_y}) inplace=0x{:X}",
-            raw_inplace.0 as usize
-        ));
-        if had_prev {
-            let _ = unsafe { SetCursorPos(prev_cursor.x, prev_cursor.y) };
-        }
-        return false;
-    }
-
     let wait_for_popup = |max_ms: u64| -> HWND {
         let deadline = Instant::now() + Duration::from_millis(max_ms);
         loop {
@@ -2004,24 +2025,86 @@ fn set_active_row_carrier_to_ups(
         }
     };
 
-    // Open the TPopupDataList dropdown via the right-edge dropdown arrow of TDBGridInplaceEdit
-    // (Alt+Down as fallback).
-    let mut popup = find_visible_grid_popup(pm_pid);
-    if popup.0.is_null() {
+    let wait_for_inplace_or_popup = |max_ms: u64| -> (HWND, HWND) {
+        let deadline = Instant::now() + Duration::from_millis(max_ms);
+        loop {
+            let p = find_visible_grid_popup(pm_pid);
+            if !p.0.is_null() {
+                return (HWND(std::ptr::null_mut()), p);
+            }
+            let h = find_grid_inplace_editor(grid_hwnd);
+            if !h.0.is_null() && is_inplace_in_carrier_col(h, grid_rect, start_ratio, end_ratio) {
+                return (h, HWND(std::ptr::null_mut()));
+            }
+            if Instant::now() >= deadline {
+                return (HWND(std::ptr::null_mut()), HWND(std::ptr::null_mut()));
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+
+    let click_inplace_arrow = |inplace: HWND| -> HWND {
         if let Some(ir) = get_window_rect(inplace) {
             if ir.right - ir.left > 16 {
                 send_tagged_click(ir.right - 9, (ir.top + ir.bottom) / 2);
-                popup = wait_for_popup(400);
+                return wait_for_popup(350);
             }
         }
+        HWND(std::ptr::null_mut())
+    };
+
+    // Stage 1: Click Carrier cell center to select the Carrier column (or enter edit mode).
+    send_tagged_click(carrier_x, carrier_y);
+    let (mut inplace, mut popup) = wait_for_inplace_or_popup(250);
+
+    // Stage 2: If inplace editor appeared, click its dropdown arrow.
+    if popup.0.is_null() && !inplace.0.is_null() {
+        popup = click_inplace_arrow(inplace);
     }
+
+    // Stage 3: Click Carrier cell a second time (offset +12px to avoid WM_LBUTTONDBLCLK)
+    // because Delphi TDBGrid requires a 2nd click when moving from Col 0 -> Col 1 on a fresh grid.
+    if popup.0.is_null() {
+        send_tagged_click(carrier_x + 12, carrier_y);
+        let (inp2, pop2) = wait_for_inplace_or_popup(300);
+        if !pop2.0.is_null() {
+            popup = pop2;
+        } else if !inp2.0.is_null() {
+            inplace = inp2;
+            popup = click_inplace_arrow(inplace);
+        }
+    }
+
+    // Stage 4: Click the Carrier column's right-edge dropdown arrow directly (~x=815).
+    if popup.0.is_null() {
+        send_tagged_click(direct_arrow_x, carrier_y);
+        popup = wait_for_popup(350);
+    }
+
+    // Stage 5: Alt+Down (standard Delphi TDBGrid lookup dropdown hotkey).
     if popup.0.is_null() {
         send_tagged_alt_down();
-        popup = wait_for_popup(400);
+        popup = wait_for_popup(350);
+    }
+
+    // Stage 6: Enter (Delphi TDBGrid edit-mode key) + Alt+Down.
+    if popup.0.is_null() {
+        send_tagged_key(VK_RETURN);
+        thread::sleep(Duration::from_millis(60));
+        send_tagged_alt_down();
+        popup = wait_for_popup(350);
     }
 
     if popup.0.is_null() {
-        log_bridge("auto_ups: TPopupDataList did not open");
+        let fg = unsafe { GetForegroundWindow() };
+        let focused = get_focused_child_in_window(drop_hwnd);
+        let raw_inplace = find_grid_inplace_editor(grid_hwnd);
+        log_bridge(&format!(
+            "auto_ups: TPopupDataList did not open at ({carrier_x},{carrier_y}) arrow=({direct_arrow_x},{carrier_y}) fg=0x{:X} focus=0x{:X} inplace=0x{:X}",
+            fg.0 as usize,
+            focused.0 as usize,
+            raw_inplace.0 as usize
+        ));
         if had_prev {
             let _ = unsafe { SetCursorPos(prev_cursor.x, prev_cursor.y) };
         }
