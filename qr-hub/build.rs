@@ -145,6 +145,7 @@ END
             assert!(status.success(), "rc failed with status: {status}");
             println!("cargo:rustc-link-arg-bin=PostalPro={}", res_path.display());
             println!("cargo:rustc-link-arg-bin=PostalPro=/MANIFEST:EMBED");
+            println!("cargo:rustc-link-arg-bin=PostalPro=/MANIFESTUAC:NO");
             println!(
                 "cargo:rustc-link-arg-bin=PostalPro=/MANIFESTINPUT:{}",
                 manifest_path.display()
@@ -161,6 +162,7 @@ END
                 res.set("CompanyName", COMPANY_NAME);
                 res.compile().expect("Failed to compile Windows resource");
                 println!("cargo:rustc-link-arg-bin=PostalPro=/MANIFEST:EMBED");
+                println!("cargo:rustc-link-arg-bin=PostalPro=/MANIFESTUAC:NO");
                 println!(
                     "cargo:rustc-link-arg-bin=PostalPro=/MANIFESTINPUT:{}",
                     manifest_path.display()
